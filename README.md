@@ -1,8 +1,8 @@
-# Forest OS
+# Matrix-OS
 
-Forest OS 读作 FOS，是 Decentralized Distributed Operating System（分布式去中心化的 OS），把业务交到对得上的机器上完成，由 dleveldb 的分布式 KVDB 保存记录、s3dfs 的分布式 S3DFS 交接文件、stardust 的分布式任务处理执行工作、neoagent 的 Neo Agent 负责人与系统的对话，并且不让任何一台机器独占这些业务。
+Matrix-OS，简写 Mos。它是 Decentralized Distributed Operating System（分布式去中心化的 OS），把业务交到对得上的机器上完成，由 dleveldb 的分布式 KVDB 保存记录、s3dfs 的分布式 S3DFS 交接文件、stardust 的分布式任务处理执行工作、neoagent 的 Neo Agent 负责人与系统的对话，并且不让任何一台机器独占这些业务。
 
-安装 Forest OS，就是把这四项业务装好，并按同一份配置拉起来。端口和目录写在 `config/system.env`。
+安装 Matrix-OS，就是把这四项业务装好，并按同一份配置拉起来。端口和目录写在 `config/system.env`。
 
 ## 四项业务
 
@@ -14,7 +14,7 @@ Forest OS 读作 FOS，是 Decentralized Distributed Operating System（分布�
 
 **AI 交互** 对应仓库 neoagent。它站在每一台机器上，是人和这套系统说话的地方。用户用它查看四项业务是否在岗，也可以让它把本机的业务拉起来。它说明的是业务现在能不能用，而不是把端口和内部编号堆给用户。它不参与 KVDB 和 S3DFS 的副本确认。一台机器上的 Neo Agent 不在了，别的机器上的 Neo Agent 仍可查看各自节点。
 
-运维上可以用命名空间把记录、文件和任务分开。组件不传命名空间时不加这一层。Forest OS 的默认命名空间是 `ddos`，见 [docs/namespace.md](docs/namespace.md)。能做和不能做的场景见 [docs/scope.md](docs/scope.md)。去中心化见 [docs/decentralized.md](docs/decentralized.md)。约束见 [CONSTRAINTS.md](CONSTRAINTS.md)。尚未接上的运营路径见 [docs/gaps.md](docs/gaps.md)。
+运维上可以用命名空间把记录、文件和任务分开。组件不传命名空间时不加这一层。Matrix-OS 的默认命名空间是 `ddos`，见 [docs/namespace.md](docs/namespace.md)。能做和不能做的场景见 [docs/scope.md](docs/scope.md)。去中心化见 [docs/decentralized.md](docs/decentralized.md)。约束见 [CONSTRAINTS.md](CONSTRAINTS.md)。尚未接上的运营路径见 [docs/gaps.md](docs/gaps.md)。
 
 ## 要求
 

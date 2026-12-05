@@ -37,7 +37,7 @@ key="run-$$"
 body="$(curl -fsS -X POST "http://127.0.0.1:$STARDUST_API_PORT/v1/jobs" \
   -H 'content-type: application/json' \
   -H "authorization: Bearer $STARDUST_TOKEN" \
-  -d "{\"shell\":\"echo ok\",\"idempotencyKey\":\"$key\",\"namespace\":\"$FOS_NAMESPACE\"}")"
+  -d "{\"shell\":\"echo ok\",\"idempotencyKey\":\"$key\",\"namespace\":\"$MOS_NAMESPACE\"}")"
 echo "$body"
 id="$(printf '%s' "$body" | bun -e 'const j = JSON.parse(await Bun.stdin.text()); console.log(j.job.id)')"
 
