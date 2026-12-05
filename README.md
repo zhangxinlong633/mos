@@ -12,7 +12,9 @@ DOS_WASM=1 bun src/run.ts wasm/hello.json
 
 | 仓库 | 本机路径 | DOS 用它做什么 |
 | --- | --- | --- |
-| s3dfs | `/Users/bruce/git/s3dfs` | 对象，以及挂到 worker 上的目录 |
-| dleveldb | `/Users/bruce/git/dleveldb` | 记录 |
-| stardust | `/Users/bruce/git/stardust` | 提交和 fork |
-| neoagent | `/Users/bruce/git/neoagent` | 节点上的本机守护进程 |
+| s3dfs | `deps/s3dfs` | 对象，以及挂到 worker 上的目录 |
+| dleveldb | `deps/dleveldb` | 记录 |
+| stardust | `deps/stardust` | 提交和 fork |
+| neoagent | `deps/neoagent` | 节点上的本机守护进程。固定在 tag `v0.1.0` |
+
+s3dfs、dleveldb、stardust 的远程仓库没有 tag，子模块记在拉取时的 `main`。neoagent 记在 `v0.1.0`。

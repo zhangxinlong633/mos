@@ -1,0 +1,12 @@
+[submodule "deps/s3dfs"]
+	path = deps/s3dfs
+	url = git@github.com:zhangxinlong633/s3dfs.git
+[submodule "deps/dleveldb"]
+	path = deps/dleveldb
+	url = git@github.com:zhangxinlong633/dleveldb.git
+[submodule "deps/stardust"]
+	path = deps/stardust
+	url = git@github.com:zhangxinlong633/starduck.git
+[submodule "deps/neoagent"]
+	path = deps/neoagent
+	url = git@github.com:zhangxinlong633/NeoAgent.git

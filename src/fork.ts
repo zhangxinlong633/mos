@@ -1,4 +1,4 @@
-import { ProcessIsolate } from "../../stardust/packages/core/src/isolate/process.ts";
+import { ProcessIsolate } from "../deps/stardust/packages/core/src/isolate/process.ts";
 import type { JobRecord } from "../../stardust/packages/core/src/model.ts";
 import { explain, select, wantWasm, type Node, type Program } from "./place.ts";
 
@@ -13,7 +13,7 @@ export async function forkProgram(program: Program, nodes: Node[], root: string)
   if (reason) throw new Error(reason);
   const node = select(program, nodes)!;
   const command = wantWasm(program)
-    ? ["bun", `${root}/src/wasm-run.ts`, `${root}/wasm/${program.module ?? "hello.wasm"}`, "/Users/bruce/git/neoagent/neo"]
+    ? ["bun", `${root}/src/wasm-run.ts`, `${root}/wasm/${program.module ?? "hello.wasm"}`, `${root}/deps/neoagent/neo`]
     : program.command;
   if (!command || command.length === 0) {
     throw new Error(`这份程序 ${program.name} 没有可执行的命令。`);
