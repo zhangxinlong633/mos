@@ -1,0 +1,6 @@
+{
+  "name": "echo",
+  "os": "any",
+  "arch": "any",
+  "command": ["echo", "dos-fork"]
+}

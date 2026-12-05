@@ -1,0 +1,6 @@
+{
+  "name": "linux-only",
+  "os": "linux",
+  "arch": "amd64",
+  "command": ["echo", "should-not-run"]
+}

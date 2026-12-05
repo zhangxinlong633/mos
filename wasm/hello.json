@@ -1,0 +1,8 @@
+{
+  "name": "hello",
+  "os": "any",
+  "arch": "any",
+  "runtime": "wasm",
+  "module": "hello.wasm",
+  "host": ["dos.neo"]
+}
