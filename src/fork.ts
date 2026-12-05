@@ -30,7 +30,7 @@ export async function forkProgram(program: Program, nodes: Node[], root: string)
     program: null,
     args: [],
     llm: null,
-    env: { DOS_OS: needOs, DOS_ARCH: needArch, DOS_NODE: node.id },
+    env: { RUN_OS: needOs, RUN_ARCH: needArch, RUN_NODE: node.id },
     timeoutSec: wantWasm(program) ? 60 : 10,
     maxAttempts: 1,
     attempt: 1,

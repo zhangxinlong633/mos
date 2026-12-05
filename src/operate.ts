@@ -25,7 +25,7 @@ function nodes(): Node[] {
     id: "local",
     os: hostOs(),
     arch: process.arch,
-    wasm: process.env.DOS_WASM === "1",
+    wasm: process.env.WASM === "1",
   }];
 }
 

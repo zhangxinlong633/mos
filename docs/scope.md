@@ -2,15 +2,15 @@
 
 | | |
 | --- | --- |
-| 读者 | 要判断这份 DOS 能拿去跑什么的人 |
+| 读者 | 要判断这套分布式去中心化的 OS 能拿去跑什么的人 |
 | 本文回答 | 程序交上来以后，哪些场景成立，哪些做不到 |
 | 效力 | 描述当前目标。早期文档里「在 RISC-V 内核里启动 dleveldb 和 s3dfs」不再作为产品路径 |
 
-DOS 是胶水。程序从 stardust 交上来，按标记找到系统相符的 worker，由那台机器的宿主 `fork` 传上来的二进制。文件写到该 worker 上 s3dfs 用 FUSE 挂出的目录，关闭后进入对象存储。套接字用这台机器自己的网络。记录放在 dleveldb。
+分布式去中心化的 OS 是胶水。程序从 stardust 交上来，按标记找到系统相符的 worker，由那台机器的宿主 `fork` 传上来的二进制。文件写到该 worker 上分布式FS 用 FUSE 挂出的目录，关闭后进入对象存储。套接字用这台机器自己的网络。记录放在分布式KVDB。Neo Agent 在每一台机器上，不掌管存储的法定人数。
 
 默认系统是 Linux。标记为空时按 Linux 领取。`os` 和 `arch` 都是 `any` 的程序，任何有这条命令的节点都能跑。写成 `darwin`、`linux`、`windows` 或具体 CPU 的，只派给上报一致的节点。集群里没有这种节点，直接告诉提交的人，不改派。
 
-Wasm 留着，默认关闭。程序写了 `"runtime": "wasm"`，并且节点设置了 `DOS_WASM=1`，才 `fork` Wasm 运行时。
+Wasm 留着，默认关闭。程序写了 `"runtime": "wasm"`，并且节点设置了 `WASM=1`，才 `fork` Wasm 运行时。
 
 ## 场景
 
@@ -33,7 +33,7 @@ Wasm 留着，默认关闭。程序写了 `"runtime": "wasm"`，并且节点设�
 - 记录（节点、名字空间、授权、任务要留下的小块状态）放在 worker 上的 dleveldb，不和 s3dfs 的对象索引混用。
 - 程序使用本机套接字做当场通信。
 - 可选地跑 Wasm。默认每个节点都不接 Wasm 程序。
-- 在 macOS 上用 stardust 的进程隔离实际 `fork` 过通用命令；打开 `DOS_WASM=1` 后跑通过一个会调用本机 neo 的 Wasm 包。
+- 在 macOS 上用 stardust 的进程隔离实际 `fork` 过通用命令；打开 `WASM=1` 后跑通过一个会调用本机 neo 的 Wasm 包。
 
 ## 做不到
 
@@ -46,6 +46,7 @@ Wasm 留着，默认关闭。程序写了 `"runtime": "wasm"`，并且节点设�
 - 自动使用 GPU、加速器或节点上所有已安装软件。没有上报，也没有按耗时挑选节点。
 - 默认用 Wasm 承载 dleveldb、s3dfs 引擎或 neo。这些仍是各宿主上的本机程序。
 - 集群不满足条件时排队等待或悄悄换系统。
+- 把全部记录、全部文件或全部任务交给单独一台机器，或让 Neo Agent 代替存储的法定人数。四个部分怎样分摊见 [去中心化](decentralized.md)。
 
 ## 程序该怎么交
 
@@ -55,4 +56,4 @@ Wasm 留着，默认关闭。程序写了 `"runtime": "wasm"`，并且节点设�
 | 只在一种系统上编过的程序 | 该系统 + CPU | 同上 | 本机套接字 |
 | 要调用 neo 的小模块 | `runtime` 为 `wasm`，且节点打开 Wasm | 模块自己的内存；要留下的结果仍写入挂载目录 | 由运行时启动本机 neo，不把 neo 编进模块 |
 
-示例在 `programs/`。通用命令是 `echo.json`。集群没有 Linux 节点时会拒绝的例子是 `linux-only.json`。Wasm 包是 `wasm/hello.json`，不设置 `DOS_WASM=1` 时拒绝。源码里，匹配在 `src/place.ts`，fork 在 `src/run.ts`。
+示例在 `programs/`。通用命令是 `echo.json`。集群没有 Linux 节点时会拒绝的例子是 `linux-only.json`。Wasm 包是 `wasm/hello.json`，不设置 `WASM=1` 时拒绝。源码里，匹配在 `src/place.ts`，fork 在 `src/run.ts`。

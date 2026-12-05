@@ -1,0 +1,55 @@
+#!/bin/sh
+# 在本仓库里跑 neo。本机配置是 .neo/config.json5，没有这份时用 config/config.json5。
+# 过程信息默认不显示。加上 -v 才显示调用了哪条命令。
+ROOT="$(cd "$(dirname "$0")" && pwd)"
+BIN="$ROOT/deps/neoagent/neo"
+if [ ! -x "$BIN" ]; then
+  echo "还没有 neo 二进制。先执行 sh scripts/install.sh" >&2
+  exit 1
+fi
+cd "$ROOT"
+CONFIG="$ROOT/.neo/config.json5"
+if [ ! -f "$CONFIG" ]; then
+  CONFIG="$ROOT/config/config.json5"
+fi
+
+verbose=0
+n=0
+for arg in "$@"; do
+  case "$arg" in
+    -v|--verbose) verbose=1 ;;
+    *)
+      n=$((n + 1))
+      eval "pos_$n=\$arg"
+      ;;
+  esac
+done
+set --
+i=1
+while [ "$i" -le "$n" ]; do
+  eval "set -- \"\$@\" \"\$pos_$i\""
+  i=$((i + 1))
+done
+
+run() {
+  out=$(mktemp)
+  err=$(mktemp)
+  "$BIN" -c "$CONFIG" "$@" >"$out" 2>"$err"
+  code=$?
+  bun "$ROOT/scripts/neo-present.ts" "$out" "$err" "$verbose"
+  rm -f "$out" "$err"
+  exit "$code"
+}
+
+case "$1" in
+  dag|run|plan|shell|daemon|memory)
+    run "$@"
+    ;;
+esac
+
+dag=$(bun "$ROOT/scripts/neo-route.ts" "$CONFIG" "$*")
+if [ -n "$dag" ]; then
+  run dag run "$dag"
+fi
+
+run --role admin "$@"

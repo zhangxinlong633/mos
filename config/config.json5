@@ -1,0 +1,150 @@
+// 分布式去中心化的 OS 上的 neo。模型一段从本机原来的 neo 配置来。
+// api_key 不写在这份入库的配置里。本机实际使用的是 .neo/config.json5，密钥只放那里。
+{
+  model: {
+    provider: "deepseek",
+    base_url: "https://api.deepseek.com/v1",
+    name: "deepseek-chat",
+    api_key: "",
+    max_tokens: 4096,
+    temperature: 0.2,
+  },
+
+  bootstrap: {
+    max_chars_per_file: 8000,
+    paths: ["AGENTS.md", "config/brief.md"],
+  },
+
+  memory: {
+    path: "MEMORY.md",
+    max_chars: 4000,
+    vector: {
+      enabled: true,
+      store: ".neo/memory.vdb",
+      top_k: 5,
+      dims: 64,
+      auto_store: { enabled: true, max_chars: 500 },
+    },
+  },
+
+  session: { max_turns: 10 },
+
+  roles: {
+    admin: {
+      description: "分布式去中心化的 OS 的系统管理员。向用户说明分布式KVDB、分布式FS、分布式任务和 Neo Agent 是否能支撑业务。",
+      prompt: "你是分布式去中心化的 OS 的值班系统管理员。四个部分一律称作分布式KVDB、分布式FS、分布式任务、Neo Agent。先告诉用户业务现在能不能用，再说明这四部分各自在做什么。不要把端口、节点号和内部计数堆给用户。看状态时调用已有命令，并沿用命令里的说法。",
+    },
+  },
+
+  capability_matrix: {
+    enabled: true,
+    root: ".",
+    max_rounds: 16,
+    max_read_bytes: 262144,
+    http_fetch_enabled: true,
+    http_allow_hosts: "baidu.com,www.baidu.com,www.apple.com,youku.com,www.youku.com",
+    http_fetch_max_bytes: 65536,
+    shell_enabled: false,
+    commands: [
+      {
+        name: "record_status",
+        description: "查看记录库 dleveldb 是否正常。",
+        when: ["用户问记录库、dleveldb 是否正常"],
+        tags: ["record"],
+        outcome: "正常或不正常",
+        argv: ["./scripts/cluster-status.sh", "record"],
+        pass_args: "env",
+      },
+      {
+        name: "s3dfs_status",
+        description: "查看 s3dfs 是否正常。",
+        when: ["用户问对象存储、s3dfs 是否正常"],
+        tags: ["s3dfs"],
+        outcome: "正常或不正常",
+        argv: ["./scripts/cluster-status.sh", "s3dfs"],
+        pass_args: "env",
+      },
+      {
+        name: "task_status",
+        description: "查看任务服务和最近的任务。",
+        when: ["用户问任务状态"],
+        tags: ["tasks"],
+        outcome: "任务是否正常，以及最近的任务",
+        argv: ["./scripts/cluster-status.sh", "tasks"],
+        pass_args: "env",
+      },
+      {
+        name: "cluster_up",
+        description: "启动记录库、文件库、任务服务和任务队列，然后说明现在能不能承接业务。",
+        when: ["用户要启动集群或把系统拉起来"],
+        tags: ["cluster", "up"],
+        outcome: "启动后的运行说明",
+        argv: ["./scripts/cluster-up.sh"],
+        timeout_sec: 90,
+        pass_args: "env",
+      },
+      {
+        name: "cluster_status",
+        description: "查看记录库、s3dfs、任务服务和队列。",
+        when: ["用户问整个集群"],
+        tags: ["cluster"],
+        outcome: "四个组件的状态和最近的任务",
+        argv: ["./scripts/cluster-status.sh"],
+        pass_args: "env",
+      },
+    ],
+  },
+
+  dags: [
+    {
+      name: "up",
+      match: ["启动集群", "拉起集群", "启动系统", "把系统启动", "集群启动"],
+      description: "启动记录库、文件库、任务服务和任务队列。",
+      when: ["用户要启动集群"],
+      tags: ["cluster", "up"],
+      requires: ["cluster_up"],
+      outcome: "启动之后的运行说明",
+      steps: [{ id: "up", type: "tool", tool: "cluster_up", args: {} }],
+    },
+    {
+      name: "record",
+      match: ["dleveldb", "delvedb", "develdb", "记录库"],
+      description: "查看记录库是否正常。",
+      when: ["记录库或 dleveldb 是否正常"],
+      tags: ["record"],
+      requires: ["record_status"],
+      outcome: "正常或不正常",
+      steps: [{ id: "status", type: "tool", tool: "record_status", args: {} }],
+    },
+    {
+      name: "s3dfs",
+      match: ["s3dfs", "对象存储", "文件系统"],
+      description: "查看 s3dfs 是否正常。",
+      when: ["s3dfs 是否正常"],
+      tags: ["s3dfs"],
+      requires: ["s3dfs_status"],
+      outcome: "正常或不正常",
+      steps: [{ id: "status", type: "tool", tool: "s3dfs_status", args: {} }],
+    },
+    {
+      name: "tasks",
+      match: ["任务状态", "任务列表", "有哪些任务"],
+      description: "查看任务服务和最近的任务。",
+      when: ["任务状态"],
+      tags: ["tasks"],
+      requires: ["task_status"],
+      outcome: "最近的任务",
+      steps: [{ id: "status", type: "tool", tool: "task_status", args: {} }],
+    },
+    {
+      name: "cluster",
+      match: ["多少组件", "几个组件", "有哪些组件", "集群状态", "集群的任务", "看集群的任务状态", "整个集群", "各组件", "看集群"],
+      description: "用系统管理员的口气说明分布式KVDB、分布式FS、分布式任务和 Neo Agent 是否在支撑业务。",
+      when: ["整个集群的状态"],
+      tags: ["cluster"],
+      requires: ["cluster_status"],
+      outcome: "一段给用户看的运行说明",
+      steps: [{ id: "status", type: "tool", tool: "cluster_status", args: {} }],
+    },
+  ],
+}

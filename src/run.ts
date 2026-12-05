@@ -8,7 +8,7 @@ const nodes: Node[] = [{
   id: "local",
   os: hostOs(),
   arch: process.arch,
-  wasm: process.env.DOS_WASM === "1",
+  wasm: process.env.WASM === "1",
 }];
 const needOs = program.os ?? "linux";
 const needArch = program.arch ?? "any";

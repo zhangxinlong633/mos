@@ -3,7 +3,7 @@ import { spawnSync } from "node:child_process";
 import path from "node:path";
 
 const modulePath = process.argv[2];
-const neoBin = process.argv[3] ?? process.env.DOS_NEO;
+const neoBin = process.argv[3] ?? process.env.NEO;
 if (!modulePath || !neoBin) {
   console.error("usage: wasm-run <module.wasm> <neo>");
   process.exit(2);
