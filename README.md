@@ -17,4 +17,4 @@ DOS_WASM=1 bun src/run.ts wasm/hello.json
 | stardust | `deps/stardust` | 提交和 fork |
 | neoagent | `deps/neoagent` | 节点上的本机守护进程。固定在 tag `v0.1.0` |
 
-s3dfs、dleveldb、stardust 的远程仓库没有 tag，子模块记在拉取时的 `main`。neoagent 记在 `v0.1.0`。
+s3dfs、stardust、neoagent 固定在各自的 `v0.1.0`。dleveldb 没有 tag，子模块记在当时的 `main`（`c64eeff`）。
