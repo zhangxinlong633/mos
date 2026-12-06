@@ -100,7 +100,7 @@ sh scripts/mos-client.sh
 | 提交 | 普通任务转 `operate`；**GUI 在网关进程内跑**，入口页挂住约 5 分钟（`CLIENT_UI_HOLD_SEC`） |
 | 界面 | 提交后右侧嵌入 `task.ui` 入口页；`local` 真窗仍在**工人船显示器**，驾驶台看的是入口说明页 |
 
-静态页在 `clients/mobile/`，底栏 App 式分页：**总览**（uptime / KPI / 快捷入口 / 状态环图 / 排队运行趋势 / 存储）/ **任务**（统计筛选 + 搜索 + 分页卡片；结果/日志/业务文件可点开）/ **作业**（上传交接 + 提交）/ **Neo**（文本 + 语音输入/朗读 + 图音视频附件）。Chart.js 放在 `clients/mobile/vendor/`。令牌仍用本机 `STARDUST_TOKEN`，经网关代理，浏览器不直连 stardust（也避开 CORS）。
+静态页在 `clients/mobile/`（逻辑 `app.ts`，由网关转译为 JS 下发），底栏 App 式分页：**总览**（uptime / KPI / 快捷入口 / 状态环图 / 排队运行趋势 / 存储）/ **任务**（统计筛选 + 搜索 + 分页卡片；结果/日志/业务文件可点开）/ **作业**（上传交接 + 提交）/ **Neo**（文本 + 语音输入/朗读 + 图音视频附件）。Chart.js 放在 `clients/mobile/vendor/`。令牌仍用本机 `STARDUST_TOKEN`，经网关代理，浏览器不直连 stardust（也避开 CORS）。
 
 ### 当前界面（截图）
 

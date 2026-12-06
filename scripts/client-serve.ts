@@ -792,10 +792,42 @@ async function askNeo(
   }
 }
 
+async function serveMobileApp(): Promise<Response> {
+  const entry = path.join(staticDir, "app.ts");
+  if (!(await Bun.file(entry).exists())) {
+    return new Response("没有 app.ts", { status: 404 });
+  }
+  const built = await Bun.build({
+    entrypoints: [entry],
+    target: "browser",
+    format: "esm",
+    minify: false,
+  });
+  if (!built.success) {
+    const msg = built.logs.map((line) => String(line)).join("\n") || "app.ts 编译失败";
+    return new Response(msg, {
+      status: 500,
+      headers: { "content-type": "text/plain; charset=utf-8" },
+    });
+  }
+  const out = built.outputs[0];
+  const js = out ? await out.text() : "";
+  return new Response(js, {
+    headers: {
+      "content-type": "application/javascript; charset=utf-8",
+      "cache-control": "no-store",
+    },
+  });
+}
+
 async function serveStatic(urlPath: string): Promise<Response> {
   let rel = decodeURIComponent(urlPath);
   if (rel === "/" || rel === "") rel = "/index.html";
   if (rel.includes("..")) return new Response("禁止", { status: 400 });
+  // 浏览器不能直接跑 TS：把驾驶台 app.ts 转译成 JS 模块再下发。
+  if (rel === "/app.ts" || rel === "/app.js") {
+    return await serveMobileApp();
+  }
   const file = Bun.file(path.join(staticDir, rel));
   if (!(await file.exists())) return new Response("没有这一页", { status: 404 });
   return new Response(file);

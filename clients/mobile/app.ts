@@ -1,45 +1,132 @@
-const statusEl = document.getElementById("status");
-const storageEl = document.getElementById("storage");
-const tasksEl = document.getElementById("tasks");
-const taskStatsEl = document.getElementById("task-stats");
-const taskPagerEl = document.getElementById("task-pager");
-const taskPageLabelEl = document.getElementById("task-page-label");
-const btnTaskPrev = document.getElementById("btn-task-prev");
-const btnTaskNext = document.getElementById("btn-task-next");
-const taskSearchEl = document.getElementById("task-search");
-const taskFiltersEl = document.getElementById("task-filters");
-const toastEl = document.getElementById("toast");
-const submitOut = document.getElementById("submit-out");
-const ChartLib = globalThis.Chart;
-const nsEl = document.getElementById("ns");
-const appTitle = document.getElementById("app-title");
-const btnBack = document.getElementById("btn-back");
-const viewPanel = document.getElementById("view-panel");
-const viewFrame = document.getElementById("view-frame");
-const viewNote = document.getElementById("view-note");
-const viewOpen = document.getElementById("view-open");
-const detailPanel = document.getElementById("detail-panel");
-const detailEl = document.getElementById("detail");
-const detailOut = document.getElementById("detail-out");
-const detailNote = document.getElementById("detail-note");
-const artifactPanel = document.getElementById("artifact-panel");
-const artifactTitle = document.getElementById("artifact-title");
-const artifactMeta = document.getElementById("artifact-meta");
-const artifactBody = document.getElementById("artifact-body");
-const uploadsEl = document.getElementById("uploads");
-const uploadOut = document.getElementById("upload-out");
-const inputFileEl = document.getElementById("input-file");
-const neoLog = document.getElementById("neo-log");
-const neoInput = document.getElementById("neo-input");
-const neoSessionEl = document.getElementById("neo-session");
-const neoPendingEl = document.getElementById("neo-pending");
-const neoFileEl = document.getElementById("neo-file");
-const neoTtsEl = document.getElementById("neo-tts");
-const btnNeo = document.getElementById("btn-neo");
-const btnNeoAttach = document.getElementById("btn-neo-attach");
-const btnNeoMic = document.getElementById("btn-neo-mic");
+/** 驾驶台前端（浏览器模块）。由 client-serve 把本文件转译成 JS 再下发。 */
 
-const pageTitles = {
+type PageTab = "home" | "tasks" | "work" | "neo";
+type TaskFilter = "all" | "live" | "succeeded" | "failed" | "gui" | "batch" | string;
+
+type TaskCargo = {
+  phrase?: string;
+  files?: number;
+  filesOk?: number;
+};
+
+type TaskRuntime = {
+  live?: boolean;
+  attempt?: number;
+  maxAttempts?: number;
+  exitCode?: number | null;
+  command?: string;
+  lastError?: string | null;
+  createdAt?: string;
+  updatedAt?: string;
+  timeoutSec?: number;
+};
+
+type TaskUi = {
+  url?: string;
+  note?: string;
+  kind?: string;
+  display?: string;
+  rfbPort?: number;
+};
+
+type TaskRow = {
+  id?: string;
+  status?: string;
+  program?: string;
+  programPath?: string | null;
+  canRerun?: boolean;
+  canViewResult?: boolean;
+  cargo?: TaskCargo;
+  runtime?: TaskRuntime;
+  ui?: TaskUi;
+  source?: string;
+  outputs?: { bucket?: string; log?: string; result?: string };
+  inputs?: { bucket: string; key: string }[];
+  files?: { bucket: string; key: string }[];
+  node?: string;
+};
+
+type NeoAttachment = {
+  bucket: string;
+  key: string;
+  bytes?: number;
+  mime?: string;
+  name?: string;
+};
+
+type TrendPoint = { t: number; queued: number; running: number };
+
+type ChartLike = {
+  data: unknown;
+  update: (mode?: string) => void;
+  destroy?: () => void;
+};
+
+type ChartStatic = {
+  defaults: {
+    color: string;
+    borderColor: string;
+    font: { family: string };
+  };
+  new (canvas: HTMLCanvasElement, config: unknown): ChartLike;
+};
+
+declare global {
+  interface Window {
+    Chart?: ChartStatic;
+    SpeechRecognition?: typeof SpeechRecognition;
+    webkitSpeechRecognition?: typeof SpeechRecognition;
+  }
+}
+
+function mustEl<T extends HTMLElement>(id: string): T {
+  const el = document.getElementById(id);
+  if (!el) throw new Error(`缺少元素 #${id}`);
+  return el as T;
+}
+
+const statusEl = mustEl<HTMLElement>("status");
+const storageEl = mustEl<HTMLElement>("storage");
+const tasksEl = mustEl<HTMLElement>("tasks");
+const taskStatsEl = mustEl<HTMLElement>("task-stats");
+const taskPagerEl = mustEl<HTMLElement>("task-pager");
+const taskPageLabelEl = mustEl<HTMLElement>("task-page-label");
+const btnTaskPrev = mustEl<HTMLButtonElement>("btn-task-prev");
+const btnTaskNext = mustEl<HTMLButtonElement>("btn-task-next");
+const taskSearchEl = mustEl<HTMLInputElement>("task-search");
+const taskFiltersEl = mustEl<HTMLElement>("task-filters");
+const toastEl = mustEl<HTMLElement>("toast");
+const submitOut = mustEl<HTMLElement>("submit-out");
+const ChartLib = (globalThis as typeof globalThis & { Chart?: ChartStatic }).Chart;
+const nsEl = mustEl<HTMLElement>("ns");
+const appTitle = mustEl<HTMLElement>("app-title");
+const btnBack = mustEl<HTMLButtonElement>("btn-back");
+const viewPanel = mustEl<HTMLElement>("view-panel");
+const viewFrame = mustEl<HTMLIFrameElement>("view-frame");
+const viewNote = mustEl<HTMLElement>("view-note");
+const viewOpen = mustEl<HTMLAnchorElement>("view-open");
+const detailPanel = mustEl<HTMLElement>("detail-panel");
+const detailEl = mustEl<HTMLElement>("detail");
+const detailOut = mustEl<HTMLElement>("detail-out");
+const detailNote = mustEl<HTMLInputElement>("detail-note");
+const artifactPanel = mustEl<HTMLElement>("artifact-panel");
+const artifactTitle = mustEl<HTMLElement>("artifact-title");
+const artifactMeta = mustEl<HTMLElement>("artifact-meta");
+const artifactBody = mustEl<HTMLElement>("artifact-body");
+const uploadsEl = mustEl<HTMLElement>("uploads");
+const uploadOut = mustEl<HTMLElement>("upload-out");
+const inputFileEl = mustEl<HTMLSelectElement>("input-file");
+const neoLog = mustEl<HTMLElement>("neo-log");
+const neoInput = mustEl<HTMLInputElement>("neo-input");
+const neoSessionEl = mustEl<HTMLElement>("neo-session");
+const neoPendingEl = mustEl<HTMLElement>("neo-pending");
+const neoFileEl = mustEl<HTMLInputElement>("neo-file");
+const neoTtsEl = mustEl<HTMLInputElement>("neo-tts");
+const btnNeo = mustEl<HTMLButtonElement>("btn-neo");
+const btnNeoAttach = mustEl<HTMLButtonElement>("btn-neo-attach");
+const btnNeoMic = mustEl<HTMLButtonElement>("btn-neo-mic");
+
+const pageTitles: Record<PageTab, string> = {
   home: "总览",
   tasks: "任务",
   work: "作业",
@@ -48,29 +135,31 @@ const pageTitles = {
 
 const TASK_PAGE_SIZE = 8;
 
-let currentTab = localStorage.getItem("mos.tab") || "home";
-let selectedId = null;
+let currentTab: PageTab = (["home", "tasks", "work", "neo"].includes(localStorage.getItem("mos.tab") || "")
+  ? (localStorage.getItem("mos.tab") as PageTab)
+  : "home");
+let selectedId: string | null = null;
 let selectedLive = false;
-let pollTimer = null;
+let pollTimer: ReturnType<typeof setInterval> | null = null;
 let hasLiveTasks = false;
 let pollPausedUntil = 0;
 let lastTasksSig = "";
 let lastStatusSig = "";
-let allTasks = [];
+let allTasks: TaskRow[] = [];
 let taskPage = Math.max(1, Number(localStorage.getItem("mos.task.page") || "1") || 1);
-let taskFilter = localStorage.getItem("mos.task.filter") || "all";
+let taskFilter: TaskFilter = localStorage.getItem("mos.task.filter") || "all";
 let taskQuery = "";
-let toastTimer = null;
+let toastTimer: ReturnType<typeof setTimeout> | null = null;
 let neoSession = localStorage.getItem("mos.neo.session") || "cockpit";
-let homePollTimer = null;
-let chartTasks = null;
-let chartPlanes = null;
-let chartTrend = null;
+let homePollTimer: ReturnType<typeof setInterval> | null = null;
+let chartTasks: ChartLike | null = null;
+let chartPlanes: ChartLike | null = null;
+let chartTrend: ChartLike | null = null;
 const TREND_KEY = "mos.overview.trend";
 const TREND_MAX = 48;
-let pendingNeoAttachments = [];
+let pendingNeoAttachments: NeoAttachment[] = [];
 let neoListening = false;
-let neoRecognition = null;
+let neoRecognition: SpeechRecognition | null = null;
 neoSessionEl.textContent = neoSession;
 neoTtsEl.checked = localStorage.getItem("mos.neo.tts") === "1";
 neoTtsEl.addEventListener("change", () => {
@@ -124,16 +213,19 @@ function syncChrome() {
   else appTitle.textContent = pageTitles[currentTab] || "Mos";
 }
 
-function showTab(tab) {
-  currentTab = tab;
-  localStorage.setItem("mos.tab", tab);
+function showTab(tab: string | undefined | null) {
+  const next: PageTab = (tab === "home" || tab === "tasks" || tab === "work" || tab === "neo")
+    ? tab
+    : "home";
+  currentTab = next;
+  localStorage.setItem("mos.tab", next);
   document.querySelectorAll(".page").forEach((el) => {
-    el.classList.toggle("active", el.dataset.page === tab);
+    el.classList.toggle("active", (el as HTMLElement).dataset.page === next);
   });
   document.querySelectorAll(".tab").forEach((el) => {
-    el.classList.toggle("active", el.dataset.tab === tab);
+    el.classList.toggle("active", (el as HTMLElement).dataset.tab === next);
   });
-  if (tab !== "tasks") {
+  if (next !== "tasks") {
     detailPanel.hidden = true;
     viewPanel.hidden = true;
     artifactPanel.hidden = true;
@@ -141,7 +233,7 @@ function showTab(tab) {
   }
   syncChrome();
   ensureHomePoll();
-  if (tab === "neo") {
+  if (next === "neo") {
     neoInput.focus();
     neoLog.scrollTop = neoLog.scrollHeight;
   }
