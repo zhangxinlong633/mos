@@ -1,0 +1,66 @@
+.landing {
+  min-height: 100dvh;
+  display: grid;
+  align-content: center;
+  gap: 1rem;
+  padding: 2rem 1.25rem 4rem;
+  max-width: 40rem;
+  margin: 0 auto;
+  background:
+    radial-gradient(120% 60% at 10% -10%, rgba(74, 163, 245, 0.16), transparent 55%),
+    radial-gradient(90% 50% at 100% 0%, rgba(62, 207, 142, 0.1), transparent 50%),
+    #0b1016;
+  color: #eef3f8;
+}
+
+.eyebrow {
+  margin: 0;
+  color: #8b9aab;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+  font-size: 0.78rem;
+  font-weight: 700;
+}
+
+.landing h1 {
+  margin: 0;
+  font-size: clamp(1.8rem, 4vw, 2.6rem);
+  line-height: 1.15;
+}
+
+.lead {
+  margin: 0;
+  color: #8b9aab;
+  font-size: 1.05rem;
+  line-height: 1.55;
+}
+
+.actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.75rem;
+  margin-top: 0.75rem;
+}
+
+.primary,
+.secondary {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-height: 2.75rem;
+  padding: 0.65rem 1.1rem;
+  border-radius: 12px;
+  font-weight: 650;
+  text-decoration: none;
+}
+
+.primary {
+  background: #4aa3f5;
+  color: #041018;
+}
+
+.secondary {
+  border: 1px solid #243140;
+  color: #eef3f8;
+  background: #151d27;
+}

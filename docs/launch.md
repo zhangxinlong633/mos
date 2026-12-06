@@ -57,5 +57,5 @@ Matrix-OS，简写 Mos。单机上四项业务已经能拉起：`up` 会先等�
 - 本机：`sh scripts/up.sh` 后跑 `bun scripts/task-storage-run.ts`（含 copy 业务文件与幂等）。
 - 值班：`bun scripts/mos-status.ts`。
 - 桌面 GUI：`bun scripts/gui-run.ts`（darwin 上通常通过 demo/notify/page/webrtc，跳过 vnc/rdp）。
-- 手机驾驶台：`sh scripts/mos-client.sh`，作业页提交 `echo`，任务页点结果应见 `ok`（界面见 [hosts.md](hosts.md#当前界面截图)）。
+- Web 控制台：`sh scripts/mos-cockpit.sh`，打开 `/console`，作业页提交 `echo`，任务页点结果应见 `ok`（界面见 [hosts.md](hosts.md#当前界面截图)）。
 - 既有检查：`bun scripts/todo-run.ts`、`sh scripts/test-run.sh`。

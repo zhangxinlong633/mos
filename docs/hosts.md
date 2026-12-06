@@ -75,17 +75,18 @@ Android / iOS **不必先当工人船**。可以先做**客户端**：连到已�
 | **客户端** | 登录/令牌、选命名空间、提交清单、看值班与任务状态、打开 `task.ui.url`（浏览器或应用内 WebRTC/页面） | 仍在 linux/darwin/windows 等工人船上 |
 | **工人船** | 本机领取并执行（含后台服务、本机弹窗） | 在手机上；权限与寿命另立项 |
 
-### 现成驾驶台（浏览器）
+### 现成控制台（浏览器）
 
-本仓库已带一份 **手机浏览器驾驶台**，不装 App：
+本仓库已带 **Next 控制台 + Bun API 网关**，不装 App：
 
 ```bash
 # 工人船（或本机开发机）上集群已 up
-sh scripts/mos-client.sh
-# 或：bun scripts/client-serve.ts
+sh scripts/mos-cockpit.sh   # Next 控制台 :3000 + Bun 网关 :9780
+# 只要 API：
+sh scripts/mos-client.sh    # 或 bun apps/gateway/src/main.ts
 ```
 
-默认端口 `9780`（可用 `CLIENT_PORT` 改）。网关绑 `0.0.0.0`，终端会打印局域网地址。手机与该机同一 Wi‑Fi，用浏览器打开例如 `http://172.x.x.x:9780/`。
+控制台默认 `http://127.0.0.1:3000/console`（`WEB_PORT` 可改）。API 网关默认 `9780`（`CLIENT_PORT`）。网关绑 `0.0.0.0`。手机同一 Wi‑Fi 打开控制台局域网地址即可。
 
 | 能力 | 说明 |
 | --- | --- |
@@ -100,7 +101,7 @@ sh scripts/mos-client.sh
 | 提交 | 普通任务转 `operate`；**GUI 在网关进程内跑**，入口页挂住约 5 分钟（`CLIENT_UI_HOLD_SEC`） |
 | 界面 | 提交后右侧嵌入 `task.ui` 入口页；`local` 真窗仍在**工人船显示器**，驾驶台看的是入口说明页 |
 
-静态页在 `clients/mobile/`（逻辑 `app.ts`，由网关转译为 JS 下发），底栏 App 式分页：**总览**（uptime / KPI / 快捷入口 / 状态环图 / 排队运行趋势 / 存储）/ **任务**（统计筛选 + 搜索 + 分页卡片；结果/日志/业务文件可点开）/ **作业**（上传交接 + 提交）/ **Neo**（文本 + 语音输入/朗读 + 图音视频附件）。Chart.js 放在 `clients/mobile/vendor/`。令牌仍用本机 `STARDUST_TOKEN`，经网关代理，浏览器不直连 stardust（也避开 CORS）。
+UI 在 `apps/web`（`/console`），底栏 App 式分页：**总览**（uptime / KPI / 快捷入口 / 状态环图 / 排队运行趋势 / 存储）/ **任务**（统计筛选 + 搜索 + 分页卡片；结果/日志/业务文件可点开）/ **作业**（上传交接 + 提交）/ **Neo**（文本 + 语音输入/朗读 + 图音视频附件）。Chart.js 在 `apps/web/public/vendor/`。令牌仍用本机 `STARDUST_TOKEN`，经网关代理，浏览器不直连 stardust（也避开 CORS）。
 
 ### 当前界面（截图）
 

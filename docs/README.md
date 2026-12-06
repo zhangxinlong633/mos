@@ -9,7 +9,7 @@ Matrix-OS，简写 Mos。它是 Decentralized Distributed Operating System，中
 | [一件事怎样走完](architecture.md) | 四项业务在一次提交里怎样接力 |
 | [热数据和慢货放哪](storage.md) | 本机盘、s3dfs、dleveldb 怎么分；路径是 item，不是一切皆文件 |
 | [桌面程序怎么给人看见](gui.md) | 私有显示面；例程 dialog/notify/page/webrtc/vnc；三端能力与缺口 |
-| [其他宿主](hosts.md) | FreeBSD / Android / iOS 等：后台与 GUI 能否接；手机浏览器驾驶台与截图 |
+| [其他宿主](hosts.md) | FreeBSD / Android / iOS 等：后台与 GUI 能否接；Next 控制台与截图 |
 | [去中心化](decentralized.md) | 四个部分怎样分摊，一台机器没了还剩下什么 |
 | [故障时还剩什么](failure.md) | 慢、死、副本不够、对不上系统时怎样说 |
 | [命名空间](namespace.md) | 记录、文件和任务怎样按业务分开。Mos 的默认名字是 `mos` |

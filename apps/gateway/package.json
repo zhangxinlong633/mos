@@ -1,0 +1,9 @@
+{
+  "name": "@mos/gateway",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "dev": "bun src/main.ts",
+    "start": "bun src/main.ts"
+  }
+}

@@ -25,6 +25,7 @@ import {
 } from "./place.ts";
 import { s3dfsReadyMessage } from "./ready.ts";
 import { buildTaskRecord, jobOutputKeys, type FileRef } from "./task-record.ts";
+import { formatTaskListSummary } from "./task-list-view.ts";
 import { remoteFileEnv } from "./work-files.ts";
 
 const root = import.meta.dir + "/..";
@@ -49,6 +50,7 @@ type Request = {
   uiPortal?: boolean;
   /** 入口页挂住秒数。 */
   uiHoldSec?: number;
+  format?: "json" | "summary";
 };
 
 const raw = ((await readStdin()).trim() || process.env.NEO_TOOL_ARGS || "").trim();
@@ -94,7 +96,13 @@ const op = req.op ?? "list";
 
 try {
   if (op === "list") {
-    console.log(JSON.stringify(await listTasks(env, namespace), null, 2));
+    const listed = await listTasks(env, namespace);
+    const wantJson = req.format === "json" || process.env.MOS_OPERATE_JSON === "1";
+    if (wantJson) {
+      console.log(JSON.stringify(listed, null, 2));
+    } else {
+      console.log(formatTaskListSummary(listed as { jobs?: unknown[] }));
+    }
   } else if (op === "get") {
     if (!req.id) throw new Error("get 需要 id。");
     console.log(JSON.stringify(await getTask(env, req.id), null, 2));

@@ -1,4 +1,4 @@
-// 手机驾驶台网关：静态页 + 聚合 API，避免浏览器直连四分部 CORS。
+// Mos 控制台 API 网关（Bun）：聚合四分部，避免浏览器直连 CORS。UI 在 apps/web（Next）。
 import { hostname, loadavg, networkInterfaces } from "node:os";
 import path from "node:path";
 import {
@@ -22,9 +22,9 @@ import { wantGui, type Program } from "../src/place.ts";
 import { cargoLine } from "../src/status-view.ts";
 import type { FileRef, TaskRecord } from "../src/task-record.ts";
 
-const root = path.resolve(import.meta.dir, "..");
-const staticDir = path.join(root, "clients/mobile");
+const root = path.resolve(process.env.MOS_ROOT ?? path.join(import.meta.dir, ".."));
 const port = Number(process.env.CLIENT_PORT ?? "9780");
+const webPort = Number(process.env.WEB_PORT ?? "3000");
 const { env, namespace } = await openClient(root);
 const neoBin = path.join(root, "deps/neoagent/neo");
 const neoConfig = (await Bun.file(path.join(root, ".neo/config.json5")).exists())
@@ -107,21 +107,19 @@ async function cargoOf(rec: TaskRecord | null): Promise<{
   if (!rec) {
     return { record: false, result: false, files: 0, filesOk: 0, phrase: cargoLine({ record: false, result: false, files: 0, filesOk: 0 }) };
   }
-  let resultOk = false;
-  if (rec.outputs?.bucket && rec.outputs.result) {
-    if (rec.outputs.result.startsWith("gui/")) {
-      resultOk = true;
-    } else {
-      const body = await getFile(env, fileNs(rec.outputs.bucket), rec.outputs.bucket, rec.outputs.result);
-      resultOk = hasPayload(body);
-    }
-  }
   const fileRefs = Array.isArray(rec.files) ? rec.files : [];
-  let filesOk = 0;
-  for (const ref of fileRefs) {
+  const resultP = (async () => {
+    if (!rec.outputs?.bucket || !rec.outputs.result) return false;
+    if (rec.outputs.result.startsWith("gui/")) return true;
+    const body = await getFile(env, fileNs(rec.outputs.bucket), rec.outputs.bucket, rec.outputs.result);
+    return hasPayload(body);
+  })();
+  const filesP = Promise.all(fileRefs.map(async (ref) => {
     const body = await getFile(env, fileNs(ref.bucket), ref.bucket, ref.key);
-    if (hasPayload(body)) filesOk += 1;
-  }
+    return hasPayload(body);
+  }));
+  const [resultOk, fileFlags] = await Promise.all([resultP, filesP]);
+  const filesOk = fileFlags.filter(Boolean).length;
   const phrase = cargoLine({
     record: true,
     result: resultOk,
@@ -147,19 +145,20 @@ async function readTaskRecord(id: string): Promise<TaskRecord | null> {
   }
 }
 
-async function buildStorage() {
-  const record = await probe(`http://127.0.0.1:${env.RECORD_PORT ?? "9820"}/_dleveldb/chord/ping`);
-  const disk = await s3dfsHealth(env);
+async function buildStorage(prefetched?: {
+  record?: Awaited<ReturnType<typeof probe>>;
+  disk?: Awaited<ReturnType<typeof s3dfsHealth>>;
+}) {
+  const [record, disk, taskKeys] = await Promise.all([
+    prefetched?.record ?? probe(`http://127.0.0.1:${env.RECORD_PORT ?? "9820"}/_dleveldb/chord/ping`),
+    prefetched?.disk ?? s3dfsHealth(env),
+    scanRecordKeys(env, namespace, "task/", 200).catch(() => [] as string[]),
+  ]);
   const body = (disk.body && typeof disk.body === "object") ? disk.body as Record<string, unknown> : {};
   const lost = Number(body.lost ?? 0);
   const liveBlocks = Number(body.liveBlocks ?? 0);
   const dataReplicas = Number(body.dataReplicas ?? 0);
-  let taskRecords = 0;
-  try {
-    taskRecords = (await scanRecordKeys(env, namespace, "task/", 200)).length;
-  } catch {
-    taskRecords = 0;
-  }
+  const taskRecords = taskKeys.length;
   return {
     namespace,
     record: {
@@ -212,41 +211,48 @@ async function taskSummaryCounts(): Promise<Record<string, number>> {
 }
 
 async function buildStatus() {
-  const record = await probe(`http://127.0.0.1:${env.RECORD_PORT ?? "9820"}/_dleveldb/chord/ping`);
-  const disk = await s3dfsHealth(env);
-  const task = await probe(`http://127.0.0.1:${env.STARDUST_API_PORT ?? "9740"}/health`);
-  const queue = await probe(`http://127.0.0.1:${env.STARDUST_QUEUE_PORT ?? "9750"}/`);
-  const taskReady = task.ok && queue.reach;
   const token = env.STARDUST_TOKEN ?? "";
+  const [record, disk, task, queue, diskProbe] = await Promise.all([
+    probe(`http://127.0.0.1:${env.RECORD_PORT ?? "9820"}/_dleveldb/chord/ping`),
+    s3dfsHealth(env),
+    probe(`http://127.0.0.1:${env.STARDUST_API_PORT ?? "9740"}/health`),
+    probe(`http://127.0.0.1:${env.STARDUST_QUEUE_PORT ?? "9750"}/`),
+    probe(`http://127.0.0.1:${env.S3DFS_API_PORT ?? "9000"}/_s3dfs/health`),
+  ]);
+  const taskReady = task.ok && queue.reach;
+
+  const overviewP = taskReady
+    ? fetch(`http://127.0.0.1:${env.STARDUST_API_PORT}/v1/overview`, {
+      headers: { authorization: `Bearer ${token}` },
+      signal: AbortSignal.timeout(3000),
+    }).then(async (res) => {
+      if (!res.ok) return null;
+      return await res.json() as {
+        workers?: { alive?: number };
+        counts?: Record<string, number>;
+      };
+    }).catch(() => null)
+    : Promise.resolve(null);
+
+  const [overview, taskCounts, storage] = await Promise.all([
+    overviewP,
+    taskSummaryCounts(),
+    buildStorage({ record, disk }),
+  ]);
 
   let alive = 0;
   let queued = 0;
   let running = 0;
   let succeeded = 0;
   let failed = 0;
-  if (taskReady) {
-    try {
-      const res = await fetch(`http://127.0.0.1:${env.STARDUST_API_PORT}/v1/overview`, {
-        headers: { authorization: `Bearer ${token}` },
-        signal: AbortSignal.timeout(3000),
-      });
-      if (res.ok) {
-        const overview = await res.json() as {
-          workers?: { alive?: number };
-          counts?: Record<string, number>;
-        };
-        alive = Number(overview.workers?.alive ?? 0);
-        queued = Number(overview.counts?.queued ?? 0);
-        running = Number(overview.counts?.running ?? 0);
-        succeeded = Number(overview.counts?.succeeded ?? 0);
-        failed = Number(overview.counts?.failed ?? 0);
-      }
-    } catch {
-      // 统计可选
-    }
+  if (overview) {
+    alive = Number(overview.workers?.alive ?? 0);
+    queued = Number(overview.counts?.queued ?? 0);
+    running = Number(overview.counts?.running ?? 0);
+    succeeded = Number(overview.counts?.succeeded ?? 0);
+    failed = Number(overview.counts?.failed ?? 0);
   }
 
-  const diskProbe = await probe(`http://127.0.0.1:${env.S3DFS_API_PORT ?? "9000"}/_s3dfs/health`);
   const planes = [
     { ok: record.ok, title: "分布式KVDB", ms: record.ms },
     { ok: disk.ok, title: "分布式FS", ms: diskProbe.ms },
@@ -259,7 +265,6 @@ async function buildStatus() {
     : `值班不完整。${planes.length - ready} 项未就绪。命名空间 ${namespace}。`;
 
   const now = Date.now();
-  const taskCounts = await taskSummaryCounts();
   let avg: number[] = [];
   try {
     avg = loadavg();
@@ -286,7 +291,7 @@ async function buildStatus() {
       recent: recentUploads.length,
       bytes: recentUploads.reduce((n, u) => n + (u.bytes || 0), 0),
     },
-    storage: await buildStorage(),
+    storage,
   };
 }
 
@@ -407,28 +412,34 @@ async function buildTasks(reqHost: string) {
   const jobs = listed.jobs ?? [];
   const byId = new Map<string, TaskView>();
 
-  for (const job of jobs.slice(0, 40)) {
+  const stardustViews = await Promise.all(jobs.slice(0, 40).map(async (job) => {
     const id = job.id ?? "";
-    if (!id) continue;
+    if (!id) return null;
     const program = typeof job.program === "string"
       ? job.program
       : job.program && typeof job.program === "object"
         ? (job.program.name ?? "")
         : "";
-    byId.set(id, await enrichTask(id, {
+    return await enrichTask(id, {
       status: job.status,
       program: program || undefined,
       source: "stardust",
       job,
-    }, reqHost));
+    }, reqHost);
+  }));
+  for (const view of stardustViews) {
+    if (view?.id) byId.set(view.id, view);
   }
 
   try {
     const keys = await scanRecordKeys(env, namespace, "task/", 60);
-    for (const key of keys) {
+    const extras = await Promise.all(keys.map(async (key) => {
       const id = key.startsWith("task/") ? key.slice("task/".length) : key;
-      if (!id || byId.has(id)) continue;
-      byId.set(id, await enrichTask(id, { source: "record" }, reqHost));
+      if (!id || byId.has(id)) return null;
+      return await enrichTask(id, { source: "record" }, reqHost);
+    }));
+    for (const view of extras) {
+      if (view?.id) byId.set(view.id, view);
     }
   } catch {
     // 扫记录失败时仍返回 stardust 列表
@@ -725,6 +736,102 @@ function enrichNeoMessage(message: string, attachments: NeoAttachment[]): string
   return text ? `${text}\n\n${note}` : note;
 }
 
+function jobProgramName(job: JobRow): string {
+  if (typeof job.program === "string" && job.program) return job.program;
+  if (job.program && typeof job.program === "object" && job.program.name) return job.program.name;
+  if (Array.isArray(job.command) && job.command.length) return job.command.join(" ");
+  if (typeof job.shell === "string" && job.shell) return job.shell;
+  return "—";
+}
+
+function snapBytes(n: unknown): string {
+  const v = Number(n);
+  if (!Number.isFinite(v) || v < 0) return "—";
+  if (v < 1024) return `${Math.round(v)}B`;
+  const units = ["KiB", "MiB", "GiB", "TiB"];
+  let x = v;
+  let i = -1;
+  do {
+    x /= 1024;
+    i += 1;
+  } while (x >= 1024 && i < units.length - 1);
+  return `${x.toFixed(x >= 10 || i === 0 ? 1 : 2)}${units[i]}`;
+}
+
+async function probeJson(url: string, headers?: Record<string, string>): Promise<Record<string, unknown> | null> {
+  try {
+    const res = await fetch(url, { headers, signal: AbortSignal.timeout(2000) });
+    if (!res.ok) return null;
+    return await res.json() as Record<string, unknown>;
+  } catch {
+    return null;
+  }
+}
+
+/** 驾驶台快照：复用 status + 任务列表 + 轻量容量数字，不做逐条 FS 验货。 */
+async function buildCockpitSnapshot(): Promise<string> {
+  const recordPort = env.RECORD_PORT ?? "9820";
+  const s3Port = env.S3DFS_API_PORT ?? "9000";
+  const [status, listed, kvStats, fsCluster] = await Promise.all([
+    buildStatus(),
+    listTasks(env, namespace).catch(() => ({ jobs: [] as JobRow[] })),
+    probeJson(`http://127.0.0.1:${recordPort}/_dleveldb/stats`),
+    probeJson(`http://127.0.0.1:${s3Port}/_s3dfs/cluster`),
+  ]);
+  const planes = (status.planes || [])
+    .map((p: { title?: string; ok?: boolean; ms?: number }) => {
+      const short = (p.title || "")
+        .replace("分布式", "")
+        .replace(" Agent", "");
+      return `${short}${p.ok ? "正常" : "未就绪"}${p.ms != null ? `(${p.ms}ms)` : ""}`;
+    })
+    .join(" · ");
+  const rt = status.runtime as { alive?: number; queued?: number; running?: number } | null;
+  const runtimeLine = rt
+    ? `运行时：工人 ${rt.alive ?? "—"} · 排队 ${rt.queued ?? "—"} · 运行 ${rt.running ?? "—"}`
+    : "运行时：任务面未就绪或暂无概览";
+  let freeSum = 0;
+  let freeKnown = false;
+  const nodes = Array.isArray(fsCluster?.blockNodes) ? fsCluster!.blockNodes as Record<string, unknown>[] : [];
+  for (const n of nodes) {
+    const free = Number(n.freeBytes);
+    if (Number.isFinite(free)) {
+      freeSum += free;
+      freeKnown = true;
+    }
+  }
+  const capLine = [
+    `容量：KVDB 键 ${kvStats?.objects ?? "—"} · ${snapBytes(kvStats?.bytesOnDisk)}`,
+    `FS 对象 ${fsCluster?.objects ?? "—"} · 逻辑 ${snapBytes(fsCluster?.bytesLogical)} · 盘上 ${snapBytes(fsCluster?.bytesOnDisk)} · 块剩余 ${freeKnown ? snapBytes(freeSum) : "—"}`,
+  ].join("；");
+  const jobs = (listed.jobs ?? []).slice(0, 8);
+  const jobLines = jobs.length
+    ? jobs.map((j) => {
+      const id = j.id || "—";
+      const st = j.status || "—";
+      return `- ${id} · ${st} · ${jobProgramName(j)}`;
+    }).join("\n")
+    : "- （暂无任务）";
+  const uploads = recentUploads.slice(0, 5);
+  const uploadLine = uploads.length
+    ? `近期上传：${uploads.map((u) => `${u.bucket}/${u.key}`).join(" · ")}`
+    : "近期上传：无";
+  const lines = [
+    `【驾驶台快照】命名空间 ${status.namespace || namespace}`,
+    `值班：${status.lead || "—"}`,
+    `四分部：${planes || "—"}`,
+    runtimeLine,
+    capLine,
+    "最近任务（最多 8 条，未做 FS 验货）：",
+    jobLines,
+    uploadLine,
+    "说明：问空间/键数/上限请优先调 diag_fs、diag_kvdb、diag_tasks；与工具冲突以工具为准。",
+  ];
+  let text = lines.join("\n");
+  if (text.length > 2800) text = `${text.slice(0, 2790)}\n…(已截断)`;
+  return text;
+}
+
 async function askNeo(
   message: string,
   session = "cockpit",
@@ -740,8 +847,15 @@ async function askNeo(
   if (!(await Bun.file(neoBin).exists())) {
     throw new Error("还没有 neo 二进制。先在工人船上执行 sh scripts/install.sh");
   }
-  const text = enrichNeoMessage(message, attachments).trim();
-  if (!text) throw new Error("需要说一句话，或附上图片/音视频。");
+  const userPart = enrichNeoMessage(message, attachments).trim();
+  if (!userPart) throw new Error("需要说一句话，或附上图片/音视频。");
+  let snap: string;
+  try {
+    snap = await buildCockpitSnapshot();
+  } catch {
+    snap = "【驾驶台快照】不可用。请先调用 mos_status 或 cluster_status 再回答业务现状。";
+  }
+  const text = `${snap}\n\n【用户】\n${userPart}`;
   const sid = (session || "cockpit").replace(/[^\w.-]+/g, "_").slice(0, 64) || "cockpit";
   const proc = Bun.spawn([
     neoBin,
@@ -790,47 +904,6 @@ async function askNeo(
   } catch {
     return { reply: out || "(没有回复)", session: sid, attachments };
   }
-}
-
-async function serveMobileApp(): Promise<Response> {
-  const entry = path.join(staticDir, "app.ts");
-  if (!(await Bun.file(entry).exists())) {
-    return new Response("没有 app.ts", { status: 404 });
-  }
-  const built = await Bun.build({
-    entrypoints: [entry],
-    target: "browser",
-    format: "esm",
-    minify: false,
-  });
-  if (!built.success) {
-    const msg = built.logs.map((line) => String(line)).join("\n") || "app.ts 编译失败";
-    return new Response(msg, {
-      status: 500,
-      headers: { "content-type": "text/plain; charset=utf-8" },
-    });
-  }
-  const out = built.outputs[0];
-  const js = out ? await out.text() : "";
-  return new Response(js, {
-    headers: {
-      "content-type": "application/javascript; charset=utf-8",
-      "cache-control": "no-store",
-    },
-  });
-}
-
-async function serveStatic(urlPath: string): Promise<Response> {
-  let rel = decodeURIComponent(urlPath);
-  if (rel === "/" || rel === "") rel = "/index.html";
-  if (rel.includes("..")) return new Response("禁止", { status: 400 });
-  // 浏览器不能直接跑 TS：把驾驶台 app.ts 转译成 JS 模块再下发。
-  if (rel === "/app.ts" || rel === "/app.js") {
-    return await serveMobileApp();
-  }
-  const file = Bun.file(path.join(staticDir, rel));
-  if (!(await file.exists())) return new Response("没有这一页", { status: 404 });
-  return new Response(file);
 }
 
 const server = Bun.serve({
@@ -1067,8 +1140,14 @@ const server = Bun.serve({
         headers.set("access-control-allow-origin", "*");
         return new Response(upstream.body, { status: upstream.status, headers });
       }
-      if (req.method === "GET") {
-        return await serveStatic(url.pathname);
+      if (req.method === "GET" && (url.pathname === "/" || url.pathname === "")) {
+        const host = reqHost.split(":")[0] || "127.0.0.1";
+        return json({
+          service: "mos-gateway",
+          namespace,
+          console: `http://${host}:${webPort}/console`,
+          api: `http://${host}:${port}/api/status`,
+        });
       }
       return json({ error: "没有这条路" }, 404);
     } catch (err) {
@@ -1078,8 +1157,9 @@ const server = Bun.serve({
 });
 
 const lans = lanAddresses();
-console.log(`Mos 客户端网关 http://127.0.0.1:${server.port}/`);
+console.log(`Mos API 网关 http://127.0.0.1:${server.port}/`);
+console.log(`控制台 http://127.0.0.1:${webPort}/console （sh scripts/mos-cockpit.sh）`);
 for (const ip of lans) {
-  console.log(`手机同一局域网打开 http://${ip}:${server.port}/`);
+  console.log(`局域网控制台 http://${ip}:${webPort}/console`);
 }
-console.log(`命名空间 ${namespace} · 静态页 ${staticDir}`);
+console.log(`命名空间 ${namespace}`);

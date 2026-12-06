@@ -50,7 +50,7 @@
 
 见 [其他宿主](hosts.md)。
 
-1. **客户端（浏览器驾驶台已接）：** `clients/mobile` + `scripts/client-serve.ts` / `mos-client.sh`。已含总览仪表盘、任务筛选分页、结果/日志/业务文件查看、上传提交、Neo 多模态入口（截图见 [hosts.md](hosts.md#当前界面截图)）。后续可加令牌登录页、原生壳（PWA/Capacitor），仍不在此步要求手机当工人。
+1. **客户端（Next 控制台）：** `apps/web` + `apps/gateway` / `mos-cockpit.sh`。已含总览仪表盘、任务筛选分页、结果/日志/业务文件查看、上传提交、Neo 多模态入口（截图见 [hosts.md](hosts.md#当前界面截图)）。后续可加令牌登录页、原生壳（PWA/Capacitor），仍不在此步要求手机当工人。
 2. FreeBSD 工人冒烟：标 `os=freebsd` 的命令由该船领取并跑完。
 3. Android / iOS **工人**与后台寿命、权限模型单独立项；GUI 用各平台组件，不照搬 Xvfb。
 4. 清单 `os` 取值与节点上报对齐后，无工人时仍说明、不改派。

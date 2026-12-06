@@ -7,7 +7,7 @@
 ## 范围
 
 - `/api/status`：`startedAt`、`uptimeSec`、可选 `load`、任务/上传摘要
-- `clients/mobile`：Chart.js 本地 vendor；首屏卡片 + 双环图 + 排队/运行折线（localStorage 采样）
+- `apps/web` 控制台：Chart.js 本地 vendor；首屏卡片 + 双环图 + 排队/运行折线（localStorage 采样）
 - 全局样式：更大圆角、层级、底栏与列表统一
 
 ## 非目标

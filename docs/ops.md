@@ -22,7 +22,8 @@ Matrix-OS，简写 Mos。它是 Decentralized Distributed Operating System。运
 | 任务∩存储联调 | `bun scripts/task-storage-run.ts`（含业务文件 copy 与幂等） |
 | 统一值班 | `bun scripts/mos-status.ts`（四分部、任务运行时、账货） |
 | 桌面 GUI 例程 | `bun scripts/gui-run.ts`（按能力跑 dialog/notify/page/webrtc 等；见 [gui.md](gui.md)） |
-| 手机驾驶台 | `sh scripts/mos-client.sh`（默认 `:9780`；总览/任务/作业/Neo；结果与日志可点开；截图见 [hosts.md](hosts.md#当前界面截图)） |
+| Web 控制台 | `sh scripts/mos-cockpit.sh`（Next `:3000/console` + Bun 网关 `:9780`；见 [hosts.md](hosts.md#当前界面截图)） |
+| 仅 API 网关 | `sh scripts/mos-client.sh` 或 `bun apps/gateway/src/main.ts` |
 
 已经在跑时先 `down` 再 `up`。日志在 `var/log/`。
 

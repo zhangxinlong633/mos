@@ -972,7 +972,7 @@ button.tiny {
 
 .neo-bubble {
   max-width: 92%;
-  padding: 0.8rem 0.95rem;
+  padding: 0.75rem 0.95rem 0.85rem;
   border-radius: 14px;
   border: 1px solid var(--line);
   font-size: 0.98rem;
@@ -991,11 +991,44 @@ button.tiny {
   background: var(--surface);
 }
 
+.neo-head {
+  margin: 0 0 0.45rem;
+}
+
 .neo-bubble .meta {
-  display: block;
-  margin-bottom: 0.35rem;
+  display: inline-flex;
+  align-items: center;
+  padding: 0.12rem 0.5rem;
+  border-radius: 999px;
+  border: 1px solid var(--line);
+  background: #101820;
   color: var(--muted);
-  font-size: 0.75rem;
+  font-size: 0.72rem;
+  font-weight: 650;
+  letter-spacing: 0.02em;
+}
+
+.neo-body {
+  display: block;
+}
+
+.neo-raw {
+  margin: 0.4rem 0 0;
+  border: 1px solid color-mix(in oklab, var(--line, #333) 80%, transparent);
+  border-radius: 8px;
+  padding: 0.35rem 0.55rem;
+  background: color-mix(in oklab, var(--panel, #111) 88%, transparent);
+}
+.neo-raw summary {
+  cursor: pointer;
+  font-size: 0.85em;
+  opacity: 0.85;
+}
+.neo-raw pre {
+  margin: 0.4rem 0 0;
+  max-height: 240px;
+  overflow: auto;
+  font-size: 0.78em;
 }
 
 .neo-media {
@@ -1063,16 +1096,24 @@ button.tiny {
   max-width: 12rem;
 }
 
-.md { display: grid; gap: 0.15rem; }
-.md-p { margin: 0.15rem 0; }
-.md-gap { height: 0.45rem; }
-.md-h { margin: 0.35rem 0 0.2rem; font-size: 1.05rem; color: #d7e6f5; }
+.md { display: grid; gap: 0.28rem; }
+.md-p { margin: 0; color: var(--text); }
+.md-p:first-child { font-weight: 600; color: #eef3f8; }
+.md-gap { height: 0.35rem; }
+.md-h {
+  margin: 0.2rem 0 0;
+  font-size: 0.92rem;
+  font-weight: 700;
+  color: #9eb6cc;
+  letter-spacing: 0.02em;
+  text-transform: none;
+}
 .md-list {
-  margin: 0.25rem 0;
-  padding-left: 1.2rem;
+  margin: 0.1rem 0 0.15rem;
+  padding-left: 1.15rem;
   color: var(--text);
 }
-.md-list li { margin: 0.15rem 0; }
+.md-list li { margin: 0.2rem 0; }
 .md-inline,
 .md-code code {
   font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;

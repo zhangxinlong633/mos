@@ -14,16 +14,20 @@ Mos 承认 Linux、macOS、Windows 已经把一台机器做成了，站在它们
 
 **AI 交互** 对应仓库 neoagent。它站在每一台机器上，是人和这套系统说话的地方。用户用它查看四项业务是否在岗，也可以让它把本机的业务拉起来。它说明的是业务现在能不能用，而不是把端口和内部编号堆给用户。它不参与 KVDB 和 S3DFS 的副本确认。一台机器上的 Neo Agent 不在了，别的机器上的 Neo Agent 仍可查看各自节点。
 
-运维上可以用命名空间把记录、文件和任务分开。组件不传命名空间时不加这一层。Matrix-OS 的默认命名空间是 `mos`。一件事怎样走完、提交合同、故障边界、日常运维和桌面 GUI 见 [docs/README.md](docs/README.md)。桌面例程：`bun scripts/gui-run.ts`（说明见 [docs/gui.md](docs/gui.md)）。手机驾驶台：`sh scripts/mos-client.sh`（局域网浏览器，见 [docs/hosts.md](docs/hosts.md)）。
+运维上可以用命名空间把记录、文件和任务分开。组件不传命名空间时不加这一层。Matrix-OS 的默认命名空间是 `mos`。一件事怎样走完、提交合同、故障边界、日常运维和桌面 GUI 见 [docs/README.md](docs/README.md)。桌面例程：`bun scripts/gui-run.ts`（说明见 [docs/gui.md](docs/gui.md)）。Web 控制台：`sh scripts/mos-cockpit.sh`（见 [docs/hosts.md](docs/hosts.md)）。
 
-### 手机驾驶台（当前）
+### Web / 控制台（Next + Bun 网关）
 
 ```bash
 sh scripts/up.sh
-sh scripts/mos-client.sh   # 默认 http://127.0.0.1:9780/ ，同网手机可开
+sh scripts/mos-cockpit.sh   # 网关 :9780 + Next 控制台 :3000
+# 只要 API：sh scripts/mos-client.sh
 ```
 
-底栏四页：总览（uptime / KPI / Chart.js）· 任务（筛选分页、点开结果/日志）· 作业（上传与提交）· Neo（对话与附件）。截图见 [docs/hosts.md](docs/hosts.md#当前界面截图)。
+- 站点：`http://127.0.0.1:3000/`
+- 控制台：`http://127.0.0.1:3000/console`（总览 / 任务 / 作业 / Neo）
+- API 网关：`apps/gateway`（Bun）；UI：`apps/web`（Next.js 16 + Turbopack）
+- 截图见 [docs/hosts.md](docs/hosts.md#当前界面截图)。
 
 ## 要求
 
