@@ -1,0 +1,8 @@
+{
+  "name": "gui-vnc",
+  "os": "linux",
+  "arch": "any",
+  "ui": "desktop",
+  "uiTransport": "vnc",
+  "command": ["bun", "src/gui/demo-app.ts", "dialog"]
+}

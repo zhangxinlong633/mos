@@ -1,0 +1,10 @@
+{
+  "name": "copy-file",
+  "os": "any",
+  "arch": "any",
+  "command": [
+    "sh",
+    "-c",
+    "curl -fsS -H \"x-s3dfs-namespace: $MOS_NAMESPACE\" \"$MOS_INPUT_0\" | curl -fsS -X PUT -H \"x-s3dfs-namespace: $MOS_NAMESPACE\" --data-binary @- \"$MOS_OUTPUT_0\""
+  ]
+}

@@ -1,0 +1,8 @@
+{
+  "name": "gui-webrtc",
+  "os": "any",
+  "arch": "any",
+  "ui": "desktop",
+  "uiTransport": "webrtc",
+  "command": ["bun", "src/gui/demo-app.ts", "dialog"]
+}

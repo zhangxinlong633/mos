@@ -8,7 +8,7 @@
 
 分布式去中心化的 OS 是胶水。程序从 stardust 交上来，按标记找到系统相符的 worker，由那台机器的宿主 `fork` 传上来的二进制。文件写到该 worker 上分布式FS 用 FUSE 挂出的目录，关闭后进入对象存储。套接字用这台机器自己的网络。记录放在分布式KVDB。Neo Agent 在每一台机器上，不掌管存储的法定人数。
 
-默认系统是 Linux。标记为空时按 Linux 领取。`os` 和 `arch` 都是 `any` 的程序，任何有这条命令的节点都能跑。写成 `darwin`、`linux`、`windows` 或具体 CPU 的，只派给上报一致的节点。集群里没有这种节点，直接告诉提交的人，不改派。
+默认系统是 Linux。标记为空时按 Linux 领取。`os` 和 `arch` 都是 `any` 的程序，任何有这条命令的节点都能跑。写成 `darwin`、`linux`、`windows`、`freebsd`、`android`、`ios` 或具体 CPU 的，只派给上报一致的节点。集群里没有这种节点，直接告诉提交的人，不改派。其他宿主上后台与 GUI 的方向见 [其他宿主](hosts.md)。
 
 Wasm 留着，默认关闭。程序写了 `"runtime": "wasm"`，并且节点设置了 `WASM=1`，才 `fork` Wasm 运行时。
 
@@ -40,7 +40,7 @@ Wasm 留着，默认关闭。程序写了 `"runtime": "wasm"`，并且节点设�
 - 一份二进制在所有操作系统上运行。Mac 的程序只在 Mac 上 `fork`，Linux 的只在 Linux 上 `fork`。
 - 在 RISC-V 微内核里启动 dleveldb、s3dfs、stardust 或 neo。那颗内核只做过启动、内存和读 `S3DV` 盘的试验，不是这些进程的宿主。
 - 把 Windows 上的程序直接拿来跑。s3dfs 引擎的 `pread`/`pwrite` 和 neo 的 `fork` 还没有 Windows 实现，编不过去。
-- 把 FreeBSD 当成已经验证过的节点。POSIX 程序可以朝它编译，这里还没有跑过。
+- 把 FreeBSD、Android、iOS 当成已经验证过的节点。方向上可接工人与（按平台的）GUI，这里还没有跑通。见 [其他宿主](hosts.md)。
 - 用 FUSE 挂载代替本机磁盘来跑 LevelDB。`CURRENT`、`MANIFEST` 和日志仍在 worker 的本地目录。挂载点适合整份写完再读，不适合映射进内存后随便改。
 - 用 s3dfs 代替 PostgreSQL 自己的本机盘和高可用复制。热库留在宿主；跨船耐久若需要，只交接已关闭的备份和归档。分工见 [热数据和慢货放哪](storage.md)。
 - 让 stardust 提供一套虚拟套接字。进程用的是宿主自己的网络。跨节点要留下的内容走挂载目录里的文件，或 dleveldb 里的记录。

@@ -1,10 +1,31 @@
 // Neo Agent 运营入口：提交、查看、列出、取消任务。任务在 stardust，并带上 Mos 的命名空间。
 import path from "node:path";
 import { readFile } from "node:fs/promises";
-import { cancelTask, getTask, listTasks, openClient, putFile, putRecord, s3dfsHealth, submitTask } from "./client.ts";
-import { explain, hostOs, select, type Node, type Program } from "./place.ts";
+import {
+  cancelTask,
+  getTask,
+  listTasks,
+  openClient,
+  putFile,
+  putRecord,
+  s3dfsHealth,
+  submitTask,
+  waitTask,
+} from "./client.ts";
+import { detectGuiCapability } from "./gui/capability.ts";
+import { submitGuiLocal } from "./gui/submit.ts";
+import { businessIdempotencyKey } from "./idempotency.ts";
+import {
+  explain,
+  hostOs,
+  select,
+  wantGui,
+  type Node,
+  type Program,
+} from "./place.ts";
 import { s3dfsReadyMessage } from "./ready.ts";
 import { buildTaskRecord, jobOutputKeys, type FileRef } from "./task-record.ts";
+import { remoteFileEnv } from "./work-files.ts";
 
 const root = import.meta.dir + "/..";
 const { env, namespace } = await openClient(root);
@@ -21,13 +42,26 @@ type Request = {
   id?: string;
   path?: string;
   inputs?: FileRef[];
+  files?: FileRef[];
+  idempotencyKey?: string;
+  wait?: boolean;
+  /** 驾驶台：无 url 也挂浏览器入口页。 */
+  uiPortal?: boolean;
+  /** 入口页挂住秒数。 */
+  uiHoldSec?: number;
 };
 
 const raw = ((await readStdin()).trim() || process.env.NEO_TOOL_ARGS || "").trim();
 const req = (raw ? JSON.parse(raw) : {}) as Request;
 
 function knownNodes(): Node[] {
-  const local: Node = { id: "local", os: hostOs(), arch: process.arch, wasm: env.WASM === "1" };
+  const local: Node = {
+    id: "local",
+    os: hostOs(),
+    arch: process.arch,
+    wasm: env.WASM === "1",
+    gui: detectGuiCapability(),
+  };
   const extra = (env.MOS_NODES ?? "").split(",").map((item) => item.trim()).filter(Boolean).map((item) => {
     const eq = item.indexOf("=");
     const id = eq < 0 ? item : item.slice(0, eq);
@@ -41,6 +75,19 @@ function knownNodes(): Node[] {
 async function requireStorage(): Promise<void> {
   const health = await s3dfsHealth(env);
   if (!health.ok) throw new Error(s3dfsReadyMessage(false));
+}
+
+function parseRefs(value: unknown, label: string): FileRef[] {
+  if (value === undefined) return [];
+  if (!Array.isArray(value)) throw new Error(`${label} 要是数组。`);
+  return value.map((item, index) => {
+    if (!item || typeof item !== "object") throw new Error(`${label}[${index}] 不合法。`);
+    const ref = item as FileRef;
+    if (typeof ref.bucket !== "string" || typeof ref.key !== "string") {
+      throw new Error(`${label}[${index}] 需要 bucket 和 key。`);
+    }
+    return { bucket: ref.bucket, key: ref.key };
+  });
 }
 
 const op = req.op ?? "list";
@@ -63,7 +110,14 @@ try {
     const refused = explain(program, nodes);
     if (refused) throw new Error(refused);
     const chosen = select(program, nodes);
-    const inputs = Array.isArray(req.inputs) ? req.inputs : [];
+    const inputs = parseRefs(req.inputs, "inputs");
+    const files = parseRefs(req.files, "files");
+    const idempotencyKey = businessIdempotencyKey({
+      program: program.name,
+      explicit: req.idempotencyKey,
+      inputs,
+      files,
+    });
     if (chosen && chosen.id !== "local") {
       const placeholderId = `waiting-${program.name}`;
       await putRecord(env, namespace, `task/${placeholderId}`, JSON.stringify(buildTaskRecord({
@@ -73,14 +127,36 @@ try {
         node: chosen.id,
         waiting: true,
         inputs,
+        files,
         outputs: jobOutputKeys(namespace, placeholderId),
       })));
       console.log(`${program.name} 交给 ${chosen.id}（${chosen.os}/${chosen.arch}）领取。本机不对齐，不会在这里跑。`);
+    } else if (wantGui(program)) {
+      // GUI 不进 stardust seatbelt：在 Mos 本机起私有屏/本机会话。
+      const result = await submitGuiLocal({
+        root,
+        env,
+        namespace,
+        program,
+        programPath: req.program,
+        inputs,
+        files,
+        idempotencyKey: req.idempotencyKey,
+        ensurePortal: req.uiPortal === true,
+        uiHoldSec: typeof req.uiHoldSec === "number" ? req.uiHoldSec : undefined,
+        awaitUiHold: true,
+      });
+      console.log(JSON.stringify(result, null, 2));
     } else {
+      const s3Base = `http://127.0.0.1:${env.S3DFS_API_PORT ?? "9000"}`;
+      const jobEnv = (inputs.length || files.length)
+        ? remoteFileEnv({ apiBase: s3Base, namespace, inputs, files })
+        : {};
       const submitted = await submitTask(env, namespace, {
-        idempotencyKey: `${program.name}-${Date.now().toString(36)}`,
+        idempotencyKey,
         command: program.command,
-      }) as { job?: { id?: string; logKey?: string; resultKey?: string } };
+        env: jobEnv,
+      });
       const jobId = submitted.job?.id ?? program.name;
       const outputs = {
         bucket: "stardust",
@@ -92,15 +168,25 @@ try {
         os: hostOs(),
         arch: process.arch,
       }));
+
+      const shouldWait = req.wait === true || files.length > 0;
+      if (shouldWait) {
+        const done = await waitTask(env, jobId);
+        if (done.status !== "succeeded") {
+          throw new Error(`任务没有成功：${jobId} ${done.status}`);
+        }
+      }
+
       await putRecord(env, namespace, `task/${jobId}`, JSON.stringify(buildTaskRecord({
         id: jobId,
         program: program.name,
         namespace,
         node: "local",
         inputs,
+        files,
         outputs,
       })));
-      console.log(JSON.stringify(submitted, null, 2));
+      console.log(JSON.stringify({ ...submitted, idempotencyKey }, null, 2));
     }
   } else if (op === "file") {
     await requireStorage();

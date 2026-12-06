@@ -1,0 +1,8 @@
+{
+  "name": "gui-rdp",
+  "os": "windows",
+  "arch": "any",
+  "ui": "desktop",
+  "uiTransport": "rdp",
+  "command": ["bun", "src/gui/demo-app.ts", "dialog"]
+}

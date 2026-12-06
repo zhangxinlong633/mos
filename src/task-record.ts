@@ -8,6 +8,14 @@ export type TaskOutputs = {
   result: string;
 };
 
+export type TaskUi = {
+  kind: string;
+  url?: string;
+  note: string;
+  display?: string;
+  rfbPort?: number;
+};
+
 export type TaskRecord = {
   id: string;
   program: string;
@@ -15,7 +23,12 @@ export type TaskRecord = {
   node?: string;
   waiting?: boolean;
   inputs: FileRef[];
+  /** 任务处理留下的日志与结果对象。 */
   outputs: TaskOutputs;
+  /** 业务上交进分布式 S3DFS 的输出文件（已关闭的整份）。 */
+  files: FileRef[];
+  /** 桌面 GUI 入口（私有屏 / 本机会话）。 */
+  ui?: TaskUi;
 };
 
 /** stardust 把日志和结果放在桶 stardust、键 ns/<namespace>/jobs/<id>/… */
@@ -34,7 +47,9 @@ export function buildTaskRecord(input: {
   node?: string;
   waiting?: boolean;
   inputs?: FileRef[];
+  files?: FileRef[];
   outputs: TaskOutputs;
+  ui?: TaskUi;
 }): TaskRecord {
   return {
     id: input.id,
@@ -43,6 +58,8 @@ export function buildTaskRecord(input: {
     ...(input.node ? { node: input.node } : {}),
     ...(input.waiting ? { waiting: true } : {}),
     inputs: input.inputs ?? [],
+    files: input.files ?? [],
     outputs: input.outputs,
+    ...(input.ui ? { ui: input.ui } : {}),
   };
 }

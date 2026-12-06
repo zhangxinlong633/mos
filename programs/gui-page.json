@@ -1,0 +1,8 @@
+{
+  "name": "gui-page",
+  "os": "any",
+  "arch": "any",
+  "ui": "desktop",
+  "uiTransport": "local",
+  "command": ["bun", "src/gui/demo-app.ts", "page"]
+}

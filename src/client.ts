@@ -37,6 +37,43 @@ export async function getRecord(env: SystemEnv, namespace: string, key: string):
   return await res.text();
 }
 
+export async function deleteRecord(env: SystemEnv, namespace: string, key: string): Promise<boolean> {
+  const port = env.RECORD_PORT ?? "9820";
+  const res = await fetch(`http://127.0.0.1:${port}/_dleveldb/kv/delete`, {
+    method: "POST",
+    headers: {
+      "content-type": "application/json",
+      "x-dleveldb-namespace": namespace,
+    },
+    body: JSON.stringify({ key }),
+  });
+  if (!res.ok) throw new Error(`记录没有删掉 ${namespace}/${key}：${res.status}`);
+  const body = await res.json() as { deleted?: boolean };
+  return Boolean(body.deleted);
+}
+
+/** 前缀扫键（不含值），再按需 get。 */
+export async function scanRecordKeys(
+  env: SystemEnv,
+  namespace: string,
+  prefix: string,
+  maxKeys = 40,
+): Promise<string[]> {
+  const port = env.RECORD_PORT ?? "9820";
+  const res = await fetch(`http://127.0.0.1:${port}/_dleveldb/kv/scan`, {
+    method: "POST",
+    headers: {
+      "content-type": "application/json",
+      "x-dleveldb-namespace": namespace,
+    },
+    body: JSON.stringify({ prefix, maxKeys }),
+  });
+  const text = await res.text();
+  if (!res.ok) throw new Error(text || `记录没有扫到 ${namespace}/${prefix}`);
+  const body = JSON.parse(text) as { objects?: { key?: string }[] };
+  return (body.objects ?? []).map((item) => item.key).filter((key): key is string => Boolean(key));
+}
+
 export async function s3dfsHealth(env: SystemEnv): Promise<{ ok: boolean; body: unknown }> {
   const port = env.S3DFS_API_PORT ?? "9000";
   try {
@@ -78,11 +115,28 @@ export async function getFile(env: SystemEnv, namespace: string, bucket: string,
   return await res.text();
 }
 
+export async function getFileBytes(
+  env: SystemEnv,
+  namespace: string,
+  bucket: string,
+  key: string,
+): Promise<{ bytes: Uint8Array; contentType: string } | null> {
+  const port = env.S3DFS_API_PORT ?? "9000";
+  const res = await fetch(`http://127.0.0.1:${port}/${bucket}/${key.split("/").map(encodeURIComponent).join("/")}`, {
+    headers: s3Headers(namespace),
+  });
+  if (res.status === 404) return null;
+  if (!res.ok) throw new Error(`文件没有读到 ${namespace || "默认"}/${key}：${res.status}`);
+  const contentType = res.headers.get("content-type") || "application/octet-stream";
+  return { bytes: new Uint8Array(await res.arrayBuffer()), contentType };
+}
+
 export async function submitTask(env: SystemEnv, namespace: string, input: {
   idempotencyKey: string;
   shell?: string;
   command?: string[];
-}): Promise<unknown> {
+  env?: Record<string, string>;
+}): Promise<{ job?: { id?: string; logKey?: string; resultKey?: string; status?: string }; created?: boolean }> {
   const port = env.STARDUST_API_PORT ?? "9740";
   const res = await fetch(`http://127.0.0.1:${port}/v1/jobs`, {
     method: "POST",
@@ -91,7 +145,19 @@ export async function submitTask(env: SystemEnv, namespace: string, input: {
   });
   const text = await res.text();
   if (!res.ok) throw new Error(text || `任务没有提交到 ${namespace}`);
-  return JSON.parse(text);
+  return JSON.parse(text) as { job?: { id?: string; logKey?: string; resultKey?: string; status?: string }; created?: boolean };
+}
+
+export async function waitTask(env: SystemEnv, id: string, attempts = 40): Promise<{ status: string }> {
+  for (let i = 0; i < attempts; i += 1) {
+    const got = await getTask(env, id) as { job?: { status?: string } };
+    const status = got.job?.status ?? "";
+    if (status === "succeeded" || status === "failed" || status === "cancelled" || status === "rejected") {
+      return { status };
+    }
+    await Bun.sleep(250);
+  }
+  return { status: "timeout" };
 }
 
 export async function listTasks(env: SystemEnv, namespace: string): Promise<unknown> {
@@ -123,4 +189,26 @@ export async function cancelTask(env: SystemEnv, id: string): Promise<unknown> {
   const text = await res.text();
   if (!res.ok) throw new Error(text || `任务没有取消 ${id}`);
   return JSON.parse(text);
+}
+
+export async function getTaskLog(env: SystemEnv, id: string): Promise<string> {
+  const port = env.STARDUST_API_PORT ?? "9740";
+  const res = await fetch(`http://127.0.0.1:${port}/v1/jobs/${encodeURIComponent(id)}/log`, {
+    headers: auth(env),
+  });
+  const text = await res.text();
+  if (!res.ok) throw new Error(text || `没有任务日志 ${id}`);
+  const body = JSON.parse(text) as { text?: string };
+  return body.text ?? "";
+}
+
+export async function getTaskResult(env: SystemEnv, id: string): Promise<string> {
+  const port = env.STARDUST_API_PORT ?? "9740";
+  const res = await fetch(`http://127.0.0.1:${port}/v1/jobs/${encodeURIComponent(id)}/result`, {
+    headers: auth(env),
+  });
+  const text = await res.text();
+  if (!res.ok) throw new Error(text || `没有任务结果 ${id}`);
+  const body = JSON.parse(text) as { text?: string };
+  return body.text ?? "";
 }

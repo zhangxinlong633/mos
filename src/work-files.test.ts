@@ -1,0 +1,33 @@
+import { describe, expect, test } from "bun:test";
+import { localNames, objectUrl, remoteFileEnv } from "./work-files.ts";
+
+describe("objectUrl", () => {
+  test("拼出带桶和键的 URL", () => {
+    expect(objectUrl("http://127.0.0.1:9000", { bucket: "files", key: "a.txt" }))
+      .toBe("http://127.0.0.1:9000/files/a.txt");
+  });
+});
+
+describe("remoteFileEnv", () => {
+  test("写入命名空间与输入输出 URL", () => {
+    const env = remoteFileEnv({
+      apiBase: "http://127.0.0.1:9000/",
+      namespace: "mos",
+      inputs: [{ bucket: "files", key: "in.txt" }],
+      files: [{ bucket: "files", key: "out.txt" }],
+    });
+    expect(env.MOS_NAMESPACE).toBe("mos");
+    expect(env.MOS_S3).toBe("http://127.0.0.1:9000");
+    expect(env.MOS_INPUT_0).toBe("http://127.0.0.1:9000/files/in.txt");
+    expect(env.MOS_OUTPUT_0).toBe("http://127.0.0.1:9000/files/out.txt");
+  });
+});
+
+describe("localNames", () => {
+  test("按序号生成输入输出文件名", () => {
+    expect(localNames(2, 1)).toEqual({
+      inputs: ["in-0", "in-1"],
+      outputs: ["out-0"],
+    });
+  });
+});

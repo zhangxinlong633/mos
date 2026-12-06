@@ -86,5 +86,29 @@ check(
 const assigned = runOperate('{"op":"submit","program":"programs/linux-only.json"}', { MOS_NODES: "peer=linux/amd64" });
 check("第二台登记后由对得上的机器领取", assigned.includes("交给 peer") && assigned.includes("不会在这里跑"));
 
+const inKey = `todo-in-${stamp}.txt`;
+const outKey = `todo-out-${stamp}.txt`;
+const idem = `todo-copy-${stamp}`;
+await putFile(env, namespace, "files", inKey, "todo-cargo");
+const copyOnce = runOperate(JSON.stringify({
+  op: "submit",
+  program: "programs/copy-file.json",
+  idempotencyKey: idem,
+  inputs: [{ bucket: "files", key: inKey }],
+  files: [{ bucket: "files", key: outKey }],
+}));
+const copyId = copyOnce.match(/job_[a-z0-9_]+/)?.[0] ?? "";
+const copyFile = await getFile(env, namespace, "files", outKey);
+check("任务读输入并交出业务文件", Boolean(copyId) && copyFile === "todo-cargo", copyOnce.slice(0, 120));
+const copyAgain = runOperate(JSON.stringify({
+  op: "submit",
+  program: "programs/copy-file.json",
+  idempotencyKey: idem,
+  inputs: [{ bucket: "files", key: inKey }],
+  files: [{ bucket: "files", key: outKey }],
+}));
+const copyId2 = copyAgain.match(/job_[a-z0-9_]+/)?.[0] ?? "";
+check("同幂等键只保留一件工作", copyId === copyId2 && /"created"\s*:\s*false/.test(copyAgain), copyAgain.slice(0, 120));
+
 console.log(lines.join("\n"));
 if (lines.some((line) => line.startsWith("未过"))) process.exit(1);

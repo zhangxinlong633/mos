@@ -1,0 +1,201 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8"/>
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover"/>
+  <meta name="apple-mobile-web-app-capable" content="yes"/>
+  <meta name="mobile-web-app-capable" content="yes"/>
+  <meta name="theme-color" content="#0b1016"/>
+  <title>Mos</title>
+  <link rel="stylesheet" href="./app.css"/>
+</head>
+<body>
+  <div class="app">
+    <header class="app-bar">
+      <div class="app-bar-main">
+        <button type="button" id="btn-back" class="back-btn" hidden>返回</button>
+        <div>
+          <h1 id="app-title">总览</h1>
+          <p class="app-sub">命名空间 <code id="ns">mos</code></p>
+        </div>
+      </div>
+      <button type="button" id="btn-refresh" class="icon-btn" title="刷新">刷新</button>
+    </header>
+
+    <main class="app-pages">
+      <section class="page active" data-page="home" id="page-home">
+        <div id="status" class="dash muted">加载中…</div>
+        <div class="quick-actions" id="quick-actions">
+          <button type="button" class="quick-btn" data-go="tasks" data-filter="live">进行中</button>
+          <button type="button" class="quick-btn" data-go="tasks" data-filter="failed">失败</button>
+          <button type="button" class="quick-btn" data-go="work">提交作业</button>
+          <button type="button" class="quick-btn" data-go="neo">问 Neo</button>
+        </div>
+        <div class="chart-grid">
+          <article class="card chart-card">
+            <h2 class="card-title">任务状态</h2>
+            <div class="chart-wrap"><canvas id="chart-tasks" aria-label="任务状态环图"></canvas></div>
+          </article>
+          <article class="card chart-card">
+            <h2 class="card-title">四分部健康</h2>
+            <div class="chart-wrap"><canvas id="chart-planes" aria-label="四分部健康环图"></canvas></div>
+          </article>
+          <article class="card chart-card chart-wide">
+            <h2 class="card-title">排队 / 运行趋势</h2>
+            <div class="chart-wrap chart-wrap-line"><canvas id="chart-trend" aria-label="排队运行折线图"></canvas></div>
+          </article>
+        </div>
+        <h2 class="section-title">存储</h2>
+        <div id="storage" class="muted block">加载中…</div>
+        <p class="hint">值班看就绪与负载；作业提交、结果查阅、Neo 问答在底栏切换。</p>
+      </section>
+
+      <section class="page" data-page="tasks" id="page-tasks">
+        <div id="task-stats" class="task-stats muted">加载中…</div>
+        <div class="task-toolbar">
+          <div id="task-filters" class="filter-chips" role="tablist" aria-label="任务筛选">
+            <button type="button" class="chip active" data-filter="all">全部</button>
+            <button type="button" class="chip" data-filter="live">进行中</button>
+            <button type="button" class="chip" data-filter="succeeded">已完成</button>
+            <button type="button" class="chip" data-filter="failed">失败</button>
+            <button type="button" class="chip" data-filter="gui">GUI</button>
+            <button type="button" class="chip" data-filter="batch">批任务</button>
+          </div>
+          <label class="search-field">
+            <span class="sr-only">搜索任务</span>
+            <input id="task-search" type="search" placeholder="搜程序名 / 编号…" autocomplete="off"/>
+          </label>
+        </div>
+        <ul id="tasks" class="tasks"></ul>
+        <div id="task-pager" class="task-pager" hidden>
+          <button type="button" id="btn-task-prev" class="ghost">上一页</button>
+          <span id="task-page-label" class="task-page-label">1 / 1</span>
+          <button type="button" id="btn-task-next" class="ghost">下一页</button>
+        </div>
+
+        <div class="sheet" id="detail-panel" hidden>
+          <div class="sheet-head">
+            <h2>任务详情</h2>
+            <button type="button" id="btn-close-detail" class="ghost">关闭</button>
+          </div>
+          <div id="detail" class="muted">加载中…</div>
+          <div class="detail-edit card soft-card">
+            <label class="field">说明
+              <input id="detail-note" type="text" placeholder="写入 task.ui.note"/>
+            </label>
+            <div class="row-actions">
+              <button type="button" id="btn-save-detail" class="secondary">保存说明</button>
+              <button type="button" id="btn-rerun-detail" class="secondary">重跑</button>
+              <button type="button" id="btn-delete-detail" class="danger">删除</button>
+            </div>
+          </div>
+          <pre id="detail-out" class="out" hidden></pre>
+        </div>
+
+        <div class="sheet" id="view-panel" hidden>
+          <div class="sheet-head">
+            <h2>界面</h2>
+            <div class="view-actions">
+              <a id="view-open" class="ghost-link" href="#" target="_blank" rel="noopener">新窗口</a>
+              <button type="button" id="btn-close-view" class="ghost">关闭</button>
+            </div>
+          </div>
+          <p id="view-note" class="view-note muted"></p>
+          <iframe id="view-frame" class="view-frame" title="Mos GUI"></iframe>
+        </div>
+
+        <div class="sheet" id="artifact-panel" hidden>
+          <div class="sheet-head">
+            <h2 id="artifact-title">结果</h2>
+            <button type="button" id="btn-close-artifact" class="ghost">关闭</button>
+          </div>
+          <p id="artifact-meta" class="view-note muted"></p>
+          <pre id="artifact-body" class="artifact-body">加载中…</pre>
+        </div>
+      </section>
+
+      <section class="page" data-page="work" id="page-work">
+        <article class="card soft-card work-card">
+          <h2 class="card-title">上传交接</h2>
+          <p class="card-desc">文件先交到分布式 FS，再作为 copy-file 等程序的输入。</p>
+          <label class="field">选择文件
+            <input id="upload-file" type="file"/>
+          </label>
+          <button type="button" id="btn-upload" class="secondary wide">交接到分布式FS</button>
+          <ul id="uploads" class="uploads"></ul>
+          <pre id="upload-out" class="out" hidden></pre>
+        </article>
+
+        <article class="card soft-card work-card">
+          <h2 class="card-title">提交程序</h2>
+          <p class="card-desc">GUI 在本机拉起；echo / copy-file 走分布式任务队列。</p>
+          <label class="field">程序清单
+            <select id="program">
+              <option value="programs/gui-webrtc.json">gui-webrtc · 驾驶台可看入口</option>
+              <option value="programs/gui-demo.json">gui-demo · 本机窗 + 入口页</option>
+              <option value="programs/gui-notify.json">gui-notify · 通知演示</option>
+              <option value="programs/gui-page.json">gui-page · 页面演示</option>
+              <option value="programs/echo.json">echo · 批任务冒烟</option>
+              <option value="programs/copy-file.json">copy-file · 需要输入文件</option>
+            </select>
+          </label>
+          <label class="field">输入文件（可选）
+            <select id="input-file">
+              <option value="">不附带</option>
+            </select>
+          </label>
+          <button type="button" id="btn-submit" class="primary wide">提交到 mos</button>
+          <p class="hint">点上传列表可选为输入；完成后到「任务」查看结果或重跑。</p>
+          <pre id="submit-out" class="out" hidden></pre>
+        </article>
+      </section>
+
+      <section class="page page-neo" data-page="neo" id="page-neo">
+        <div class="neo-top">
+          <span class="pill dim" id="neo-session">cockpit</span>
+          <div class="neo-top-actions">
+            <label class="neo-speak">
+              <input type="checkbox" id="neo-tts"/>
+              朗读
+            </label>
+            <button type="button" id="btn-neo-clear" class="ghost tiny">清屏</button>
+          </div>
+        </div>
+        <div id="neo-log" class="neo-log"></div>
+        <div id="neo-pending" class="neo-pending" hidden></div>
+        <form id="neo-form" class="neo-form">
+          <div class="neo-tools">
+            <button type="button" id="btn-neo-attach" class="ghost" title="图片/视频/音频">附件</button>
+            <button type="button" id="btn-neo-mic" class="ghost" title="语音输入">说</button>
+            <input id="neo-file" type="file" accept="image/*,video/*,audio/*,.pdf,.txt,.md,.json" hidden multiple/>
+          </div>
+          <input id="neo-input" type="text" placeholder="问值班、任务、文件…" autocomplete="off"/>
+          <button type="submit" id="btn-neo" class="primary">发送</button>
+        </form>
+      </section>
+    </main>
+
+    <nav class="tabbar" aria-label="主导航">
+      <button type="button" class="tab active" data-tab="home">
+        <span class="tab-ico" aria-hidden="true">⌂</span>
+        <span class="tab-label">总览</span>
+      </button>
+      <button type="button" class="tab" data-tab="tasks">
+        <span class="tab-ico" aria-hidden="true">☰</span>
+        <span class="tab-label">任务</span>
+      </button>
+      <button type="button" class="tab" data-tab="work">
+        <span class="tab-ico" aria-hidden="true">⇪</span>
+        <span class="tab-label">作业</span>
+      </button>
+      <button type="button" class="tab" data-tab="neo">
+        <span class="tab-ico" aria-hidden="true">✦</span>
+        <span class="tab-label">Neo</span>
+      </button>
+    </nav>
+  </div>
+  <div id="toast" class="toast" hidden></div>
+  <script src="./vendor/chart.umd.min.js"></script>
+  <script src="./app.js" type="module"></script>
+</body>
+</html>

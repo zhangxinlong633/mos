@@ -16,11 +16,44 @@
 
 清单总表见 [上线前](launch.md)。
 
-## 上线前 P1
+## 上线前 P1（任务∩存储）— 已接上
 
-1. 任务能读已交接输入、写出并关闭输出（不只 echo）。
-2. 同一次提交重复送出，只保留一件工作。
-3. 运维文档与本机令牌边界保持可重复安装。
+1. 任务经 `MOS_INPUT_n` / `MOS_OUTPUT_n`（s3dfs URL）读写业务文件，例程 `programs/copy-file.json`。
+2. 提交带稳定 `idempotencyKey`（可显式，或由程序与输入/输出引用算出）；重复送 `created=false`，同一任务编号。
+3. 运维边界见 [日常运维](ops.md)。
+
+## 统一值班（任务运行时）— 已接上
+
+1. `bun scripts/mos-status.ts`：四分部、等候/运行中、最近任务状态、账货是否可读。
+2. Neo 问「任务状态 / 统一监控 / 值班」走 `mos_status`。
+
+## 桌面 GUI
+
+方向见 [桌面程序怎么给人看见](gui.md)。
+
+### 已接上
+
+1. 清单 `ui: desktop` + `uiTransport`；节点探测 `gui`；对不上说明并拒绝。
+2. 例程：`gui-demo` / `gui-notify` / `gui-page`（local），`gui-webrtc`（浏览器入口页），`gui-vnc`（linux），`gui-rdp`（占位）。`bun scripts/gui-run.ts` 按能力批量跑。
+3. darwin / windows：`local` 本机会话；`webrtc` 开本机浏览器入口页（媒体轨未接）。
+4. linux：Xvfb 私有屏；有 x11vnc 时 `vnc`/`webrtc` 可外送 localhost VNC，并写 `task.ui`。
+5. `task/<id>.ui` 含 kind / url / note。GUI 不经 stardust seatbelt。
+
+### 还没做
+
+1. Linux 私有 Wayland + XWayland 替换 Xvfb。
+2. 真 WebRTC 媒体轨（现在主要是浏览器入口页；linux 可附 VNC）。
+3. Windows RemoteApp/RDP。
+4. darwin 虚拟屏 + ScreenCaptureKit 单窗流。
+
+## 其他宿主（仅方向）
+
+见 [其他宿主](hosts.md)。
+
+1. **客户端（浏览器驾驶台已接）：** `clients/mobile` + `scripts/client-serve.ts` / `mos-client.sh`。已含总览仪表盘、任务筛选分页、结果/日志/业务文件查看、上传提交、Neo 多模态入口（截图见 [hosts.md](hosts.md#当前界面截图)）。后续可加令牌登录页、原生壳（PWA/Capacitor），仍不在此步要求手机当工人。
+2. FreeBSD 工人冒烟：标 `os=freebsd` 的命令由该船领取并跑完。
+3. Android / iOS **工人**与后台寿命、权限模型单独立项；GUI 用各平台组件，不照搬 Xvfb。
+4. 清单 `os` 取值与节点上报对齐后，无工人时仍说明、不改派。
 
 ## 实干
 

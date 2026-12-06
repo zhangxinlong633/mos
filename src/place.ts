@@ -1,5 +1,19 @@
 // 按程序标记在集群里找节点。找不到就给出给提交者的说明。
 
+export type UiMode = "desktop";
+export type UiTransport = "local" | "vnc" | "webrtc" | "rdp";
+
+export type GuiCapability = {
+  /** 本机登录会话上直接弹窗（仅该工人显示器前的人能看见）。 */
+  local: boolean;
+  /** 私有显示 + VNC（Linux Xvfb/Wayland 路径的过渡外送）。 */
+  vnc: boolean;
+  /** 私有显示 + WebRTC。 */
+  webrtc: boolean;
+  /** Windows RemoteApp / RDP。 */
+  rdp: boolean;
+};
+
 export type Program = {
   name: string;
   os?: string;
@@ -7,6 +21,9 @@ export type Program = {
   runtime?: string;
   module?: string;
   command?: string[];
+  /** 桌面 GUI；声明后按 uiTransport 与节点能力匹配。 */
+  ui?: UiMode;
+  uiTransport?: UiTransport;
 };
 
 export type Node = {
@@ -14,6 +31,7 @@ export type Node = {
   os: string;
   arch: string;
   wasm: boolean;
+  gui?: GuiCapability;
 };
 
 export function hostOs(platform = process.platform): string {
@@ -26,15 +44,37 @@ export function wantWasm(program: Program): boolean {
   return program.runtime === "wasm";
 }
 
+export function wantGui(program: Program): boolean {
+  return program.ui === "desktop";
+}
+
 export function needOf(program: Program): { os: string; arch: string } {
   return { os: program.os ?? "linux", arch: program.arch ?? "any" };
+}
+
+export function guiTransportOf(program: Program): UiTransport {
+  if (program.uiTransport) return program.uiTransport;
+  return "local";
+}
+
+export function nodeSupportsTransport(node: Node, transport: UiTransport): boolean {
+  const g = node.gui;
+  if (!g) return false;
+  if (transport === "local") return g.local;
+  if (transport === "vnc") return g.vnc;
+  if (transport === "webrtc") return g.webrtc || g.vnc; // 过渡：有 VNC 私有屏时可先当 webrtc 请求的后端
+  if (transport === "rdp") return g.rdp;
+  return false;
 }
 
 export function fits(program: Program, node: Node): boolean {
   const need = needOf(program);
   const osOk = need.os === "any" || node.os === need.os;
   const archOk = need.arch === "any" || node.arch === need.arch;
-  return osOk && archOk && (!wantWasm(program) || node.wasm);
+  if (!osOk || !archOk) return false;
+  if (wantWasm(program) && !node.wasm) return false;
+  if (wantGui(program) && !nodeSupportsTransport(node, guiTransportOf(program))) return false;
+  return true;
 }
 
 export function select(program: Program, nodes: Node[]): Node | null {
@@ -43,10 +83,23 @@ export function select(program: Program, nodes: Node[]): Node | null {
 
 export function explain(program: Program, nodes: Node[]): string | null {
   if (select(program, nodes)) return null;
-  const have = nodes.map((node) => `${node.id} ${node.os}/${node.arch}${node.wasm ? " wasm" : ""}`).join("，");
+  const have = nodes.map((node) => {
+    const gui = node.gui
+      ? ` gui=${(["local", "vnc", "webrtc", "rdp"] as const).filter((k) => node.gui?.[k]).join("|") || "无"}`
+      : "";
+    return `${node.id} ${node.os}/${node.arch}${node.wasm ? " wasm" : ""}${gui}`;
+  }).join("，");
   const here = have.length > 0 ? have : "无";
   if (wantWasm(program) && !nodes.some((node) => node.wasm)) {
     return `这份程序 ${program.name} 要 Wasm。集群没有开启 Wasm，现在不能跑。\n当前节点：${here}。`;
+  }
+  if (wantGui(program)) {
+    const t = guiTransportOf(program);
+    const anyGui = nodes.some((node) => node.gui && (node.gui.local || node.gui.vnc || node.gui.webrtc || node.gui.rdp));
+    if (!anyGui) {
+      return `这份程序 ${program.name} 要桌面 GUI。集群没有带 GUI 能力的节点，现在不能跑。\n当前节点：${here}。`;
+    }
+    return `这份程序 ${program.name} 要桌面 GUI（${t}）。集群里没有支持这种外送的节点，现在不能跑。\n当前节点：${here}。`;
   }
   const need = needOf(program);
   return `这份程序 ${program.name} 需要 ${need.os}/${need.arch}。集群里没有这种节点，现在不能跑。\n当前节点：${here}。`;

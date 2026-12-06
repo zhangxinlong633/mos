@@ -18,11 +18,11 @@ Matrix-OS，简写 Mos。单机上四项业务已经能拉起：`up` 会先等�
 
 ## 单机增强（P1）
 
-| 项 | 含义 |
-| --- | --- |
-| 任务读写业务文件 | 程序读已交接输入、写出并关闭输出（API 或 FUSE；`up` 目前不挂 FUSE） |
-| 幂等提交 | 同一业务键重复送只留一件工作 |
-| 运维边界 | 安装 / `up` / `down` / 自检与本机令牌写清 |
+| 项 | 含义 | 状态 |
+| --- | --- | --- |
+| 任务读写业务文件 | 任务环境里的 `MOS_INPUT_n` / `MOS_OUTPUT_n` 是 s3dfs URL；例程用网络读写（避开 macOS 沙箱不能读家目录）。不挂 FUSE | 已接：`programs/copy-file.json` + `operate` |
+| 幂等提交 | 同一 `idempotencyKey`（或由程序+账货引用算出）重复送只留一件工作 | 已接：`src/idempotency.ts` + stardust |
+| 运维边界 | 安装 / `up` / `down` / 自检与本机令牌写清 | 见 [日常运维](ops.md) |
 
 ## 真·多机分布式一起用
 
@@ -33,14 +33,29 @@ Matrix-OS，简写 Mos。单机上四项业务已经能拉起：`up` 会先等�
 | 任务跨船可问 | 乙能问到甲提交的任务状态与结果 |
 | 副本 > 1 | 之后才谈「少一台还在」 |
 
+## 统一值班（任务运行时）
+
+| 项 | 含义 | 状态 |
+| --- | --- | --- |
+| 四分部 + 运行时 | 在岗、工人数、等候/运行中计数 | 已接：`scripts/mos-status.ts` |
+| 最近任务状态 | queued / running / succeeded / failed 等 | 同上 |
+| 账货抽查 | `task/<id>` 与结果/业务文件是否可读 | 同上 |
+
+时序指标、告警通道、多机舰队视图后做。
+
 ## 上线可以后做
 
 - DTN / 深空（见 [深空与 DTN](dtn.md)）
 - Neo 提交等待闭环、AI 工作单
 - 每任务私有名字空间、按耗时选节点
 - 用 s3dfs 扛 PostgreSQL 热库（见 [热数据和慢货放哪](storage.md)）
+- Prometheus 一类时序监控与告警
+- 桌面 GUI 的真 WebRTC 媒体轨、Windows RDP、darwin 单窗流（`local`/浏览器入口/Linux VNC 已接，见 [桌面程序怎么给人看见](gui.md)）
 
 ## 怎么验收
 
-- 本机：`sh scripts/up.sh` 后跑 `bun scripts/task-storage-run.ts`（任务∩存储联调）。
+- 本机：`sh scripts/up.sh` 后跑 `bun scripts/task-storage-run.ts`（含 copy 业务文件与幂等）。
+- 值班：`bun scripts/mos-status.ts`。
+- 桌面 GUI：`bun scripts/gui-run.ts`（darwin 上通常通过 demo/notify/page/webrtc，跳过 vnc/rdp）。
+- 手机驾驶台：`sh scripts/mos-client.sh`，作业页提交 `echo`，任务页点结果应见 `ok`（界面见 [hosts.md](hosts.md#当前界面截图)）。
 - 既有检查：`bun scripts/todo-run.ts`、`sh scripts/test-run.sh`。

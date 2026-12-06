@@ -1,0 +1,8 @@
+{
+  "name": "gui-demo",
+  "os": "any",
+  "arch": "any",
+  "ui": "desktop",
+  "uiTransport": "local",
+  "command": ["bun", "src/gui/demo-app.ts", "dialog"]
+}

@@ -42,7 +42,13 @@ Matrix-OS，简写 Mos。它是 Decentralized Distributed Operating System。合
 | 分布式 S3DFS 桶 `stardust` | `ns/<namespace>/jobs/<id>/log` 与 `…/result` | 由分布式任务处理写入；读时不要再加运维命名空间前缀 |
 | 分布式 S3DFS `mos` | 业务文件键（桶 `files` 等） | 仅已关闭的整份文件 |
 
-`task/<id>` 的 `outputs` 至少包含 `bucket`、`log`、`result`。`inputs` 为对象引用数组；没有业务输入时为空数组。提交与文件交接前，分布式 S3DFS 必须健康，否则说明未就绪并拒绝。
+`task/<id>` 的 `outputs` 至少包含 `bucket`、`log`、`result`。`inputs` 与 `files` 为对象引用数组；没有时为空数组。`files` 是业务上交进分布式 S3DFS 的输出。
+
+提交可带 `idempotencyKey`。不带时由程序名与 `inputs`/`files` 稳定算出。同一键重复提交只保留一件工作（`created=false`）。
+
+桌面 GUI 声明 `ui: "desktop"` 与可选 `uiTransport: local | vnc | webrtc | rdp`（默认 `local`）。看见的是每任务私有显示面或本机会话上的**这个程序**，不是工人真桌面。入口写入 `task/<id>.ui`。例程见 `programs/gui-*.json`，批量验收 `bun scripts/gui-run.ts`。详见 [桌面程序怎么给人看见](gui.md)。
+
+带 `inputs` / `files` 时，任务环境里的 `MOS_INPUT_n` / `MOS_OUTPUT_n` 是带命名空间头的 s3dfs URL（本机 `127.0.0.1:S3DFS_API_PORT`）。例程在任务里用网络读入、写出，不依赖 FUSE，也不把文件预置进家目录（macOS 沙箱不能读家目录）。提交与文件交接前，分布式 S3DFS 必须健康，否则说明未就绪并拒绝。
 
 ## AI 工作单（还没有）
 

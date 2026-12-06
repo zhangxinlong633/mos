@@ -19,6 +19,9 @@
 | DTN | Delay/Disruption Tolerant Networking；长延迟断连下的 store-and-forward。若采用，停在宿主投递层，不是 Mos 内核。见 [深空与 DTN](dtn.md) |
 | 接触窗口 | 两船（或船与中继）之间可投递的计划时段；窗口外只积累，窗口内再同步 |
 | custody | 投递上「这一跳已持久收下」；在 Mos 合同里对齐为已关闭对象已落盘，不是半份文件 |
+| 私有显示面 | 每任务一块虚拟屏或私有会话，程序只画在这里，再经 RDP/WebRTC/VNC 外送。见 [桌面程序怎么给人看见](gui.md) |
+| XWayland | 在 Wayland 会话里跑 X11 客户端；Mos 的 Linux GUI 目标路径用它进私有笼，不分享宿主真桌面 |
+| uiTransport | 桌面任务外送方式：`local` / `vnc` / `webrtc` / `rdp`。与节点 `gui` 能力匹配 |
 | 分布式任务处理 | stardust；提交、工人领取、在宿主上 fork |
 | Neo Agent | neoagent；人与本机业务对话，不掌管存储法定人数 |
 | 命名空间 | 运维上把记录、文件、任务隔开的名字；Mos 默认 `mos` |
