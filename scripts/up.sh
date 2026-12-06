@@ -60,6 +60,12 @@ fail() {
   exit 1
 }
 
+# 单机副本数为 1。MOS_PEERS 写出多于一台时，记录按多数确认，文件按副本分布。
+MOS_REPLICAS=1
+if [ -n "$MOS_PEERS" ]; then
+  MOS_REPLICAS=3
+fi
+
 bun -e "import { writeLayoutFile } from './deps/s3dfs/packages/control/src/layout.ts'; writeLayoutFile(process.argv[1]); writeLayoutFile(process.argv[2]);" \
   "$ROOT/$S3DFS_INDEX_DIR" "$ROOT/$S3DFS_BLOCK_DIR"
 
@@ -68,7 +74,8 @@ bun -e "import { writeLayoutFile } from './deps/s3dfs/packages/control/src/layou
   export DLEVELDB_DATA_DIR="$ROOT/$RECORD_DIR"
   export DLEVELDB_NODE_ID=node-1
   export DLEVELDB_ADVERTISE_ADDR="127.0.0.1:$RECORD_PORT"
-  export DLEVELDB_REPLICAS=1
+  export DLEVELDB_PEERS="$MOS_PEERS"
+  export DLEVELDB_REPLICAS="$MOS_REPLICAS"
   export DLEVELDB_VNODES=1
   export DLEVELDB_SYNC=1
   spawn "$ROOT" "$ROOT/var/log/record.log" bun "$ROOT/deps/dleveldb/packages/dleveldb/src/cli.ts"
@@ -82,7 +89,7 @@ bun -e "import { writeLayoutFile } from './deps/s3dfs/packages/control/src/layou
   export DLEVELDB_REPLICAS=1
   export DLEVELDB_VNODES=1
   export S3DFS_DATA_DIR="$ROOT/$S3DFS_BLOCK_DIR"
-  export S3DFS_DATA_REPLICAS=1
+  export S3DFS_DATA_REPLICAS="${MOS_REPLICAS:-1}"
   export S3DFS_STRICT_LAYOUT=0
   export S3DFS_API_PORT="$S3DFS_API_PORT"
   export S3DFS_BLOCK_NODE_ID=block1

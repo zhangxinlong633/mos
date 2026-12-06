@@ -84,6 +84,14 @@
         pass_args: "env",
       },
       {
+        name: "mos_operate",
+        description: "在命名空间 mos 里列出、提交或取消任务，或交接一份已经写完的文件。",
+        when: ["用户要列出任务、取消任务、交接文件"],
+        tags: ["tasks"],
+        outcome: "命名空间 mos 里的业务结果",
+        argv: ["./scripts/mos-operate.sh"],
+      },
+      {
         name: "cluster_status",
         description: "查看记录库、s3dfs、任务服务和队列。",
         when: ["用户问整个集群"],
@@ -125,6 +133,16 @@
       requires: ["s3dfs_status"],
       outcome: "正常或不正常",
       steps: [{ id: "status", type: "tool", tool: "s3dfs_status", args: {} }],
+    },
+    {
+      name: "work",
+      match: ["列出任务", "交接文件"],
+      description: "在命名空间 mos 里列出任务。",
+      when: ["用户要看命名空间里的任务"],
+      tags: ["tasks"],
+      requires: ["mos_operate"],
+      outcome: "命名空间 mos 里的任务",
+      steps: [{ id: "list", type: "tool", tool: "mos_operate", args: { op: "list" } }],
     },
     {
       name: "tasks",

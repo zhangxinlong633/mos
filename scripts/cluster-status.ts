@@ -19,6 +19,7 @@ const s3Port = env.S3DFS_API_PORT ?? "9000";
 const taskPort = env.STARDUST_API_PORT ?? "9740";
 const queuePort = env.STARDUST_QUEUE_PORT ?? "9750";
 const token = env.STARDUST_TOKEN ?? "";
+const namespace = env.MOS_NAMESPACE || "mos";
 
 type Probe = { up: boolean; status: number; body: unknown };
 
@@ -146,10 +147,10 @@ const parts = [
 ];
 const running = parts.filter((item) => item.ok).length;
 const lead = running === parts.length
-  ? `${color.bold}分布式去中心化的 OS 在正常运行。${color.reset} 分布式KVDB、分布式FS、分布式任务和 Neo Agent 都在岗，业务可以提交，结果也能留下来。`
+  ? `${color.bold}分布式去中心化的 OS 在正常运行。${color.reset} 分布式KVDB、分布式FS、分布式任务和 Neo Agent 都在岗。业务放在命名空间 ${namespace}，可以提交，结果也能留下来。`
   : running === 0
-    ? `${color.bold}分布式去中心化的 OS 还没有运行。${color.reset} 分布式KVDB、分布式FS、分布式任务和 Neo Agent 都没有起来，现在还不能承接业务。`
-    : `${color.bold}分布式去中心化的 OS 只运行了一部分。${color.reset} 四个部分里有 ${parts.length - running} 个没有起来，缺的那部分先不要依赖。`;
+    ? `${color.bold}分布式去中心化的 OS 还没有运行。${color.reset} 分布式KVDB、分布式FS、分布式任务和 Neo Agent 都没有起来。业务命名空间是 ${namespace}。`
+    : `${color.bold}分布式去中心化的 OS 只运行了一部分。${color.reset} 四个部分里有 ${parts.length - running} 个没有起来，缺的那部分先不要依赖。业务命名空间是 ${namespace}。`;
 
 console.log([
   lead,

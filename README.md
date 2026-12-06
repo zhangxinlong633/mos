@@ -2,19 +2,19 @@
 
 Matrix-OS，简写 Mos。它是 Decentralized Distributed Operating System（分布式去中心化的 OS），把业务交到对得上的机器上完成，由 dleveldb 的分布式 KVDB 保存记录、s3dfs 的分布式 S3DFS 交接文件、stardust 的分布式任务处理执行工作、neoagent 的 Neo Agent 负责人与系统的对话，并且不让任何一台机器独占这些业务。
 
-安装 Matrix-OS，就是把这四项业务装好，并按同一份配置拉起来。端口和目录写在 `config/system.env`。
+Mos 承认 Linux、macOS、Windows 已经把一台机器做成了，站在它们上面，不过份改动这一层。安装 Matrix-OS，就是把这四项业务装好，并按同一份配置拉起来。端口和目录写在 `config/system.env`。
 
 ## 四项业务
 
 **分布式 KVDB** 对应仓库 dleveldb。它保管业务上要长期查询的记录：节点、名字空间、授权，以及任务要留下的小块状态。记录按键分散到各节点，写入要多数确认。少一台机器，其余节点上的记录仍然可以读、可以写。它不和文件的对象索引混用，避免一份目录既当业务账本又当文件地图。
 
-**分布式 S3DFS** 对应仓库 s3dfs。它保管要在机器之间接着用的文件。程序把整份文件写完并关闭，对象按副本放在不同机器上。另一台机器挂上同一个桶，可以读到已经关闭的文件，并从这里继续。它适合整份文件的保存和交接。数据库自己的日志仍留在那台机器的本地目录，不放到挂载点上。
+**分布式 S3DFS** 对应仓库 s3dfs。它保管要在机器之间接着用的文件。程序把整份文件写完并关闭，对象按副本放在不同机器上。另一台机器挂上同一个桶，可以读到已经关闭的文件，并从这里继续。它适合慢改变的整份文件、备份与对象语义的引擎；不代替 PostgreSQL 一类热库自己的本机盘和高可用。数据库自己的日志仍留在那台机器的本地目录，不放到挂载点上。分工见 [docs/storage.md](docs/storage.md)。
 
 **分布式任务处理** 对应仓库 stardust。工作从这里提交。每台工人看自己的系统和 CPU，只领取对得上的程序，在自己的宿主里 fork。标记为空时按 Linux 理解。`os` 和 `arch` 都是 `any` 的命令，任何装有这条命令的节点都可以跑。集群里没有所需的系统，就告诉提交的人，程序不会被拉起，也不会改派到另一套系统上硬跑。任务的日志和结果写进分布式 S3DFS，换一台机器还能查。Wasm 可以提交，默认关闭，只有程序写了 `runtime: wasm` 且节点设置 `WASM=1` 才启用。
 
 **AI 交互** 对应仓库 neoagent。它站在每一台机器上，是人和这套系统说话的地方。用户用它查看四项业务是否在岗，也可以让它把本机的业务拉起来。它说明的是业务现在能不能用，而不是把端口和内部编号堆给用户。它不参与 KVDB 和 S3DFS 的副本确认。一台机器上的 Neo Agent 不在了，别的机器上的 Neo Agent 仍可查看各自节点。
 
-运维上可以用命名空间把记录、文件和任务分开。组件不传命名空间时不加这一层。Matrix-OS 的默认命名空间是 `ddos`，见 [docs/namespace.md](docs/namespace.md)。能做和不能做的场景见 [docs/scope.md](docs/scope.md)。去中心化见 [docs/decentralized.md](docs/decentralized.md)。约束见 [CONSTRAINTS.md](CONSTRAINTS.md)。尚未接上的运营路径见 [docs/gaps.md](docs/gaps.md)。
+运维上可以用命名空间把记录、文件和任务分开。组件不传命名空间时不加这一层。Matrix-OS 的默认命名空间是 `mos`。一件事怎样走完、提交合同、故障边界和日常运维见 [docs/README.md](docs/README.md)。
 
 ## 要求
 
@@ -101,7 +101,7 @@ bun src/run.ts programs/echo.json
 curl -fsS -X POST http://127.0.0.1:9740/v1/jobs \
   -H 'content-type: application/json' \
   -H 'authorization: Bearer local' \
-  -d '{"shell":"echo dos-together","idempotencyKey":"echo-1"}'
+  -d '{"shell":"echo ok","idempotencyKey":"echo-1","namespace":"mos"}'
 ```
 
 返回里的 `job.id` 用于查询。状态从 `queued` 变为 `succeeded` 即表示 worker 已跑完：
