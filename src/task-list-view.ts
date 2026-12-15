@@ -1,3 +1,6 @@
+import { taskStateLine } from "./status-view.ts";
+import type { MosTaskState } from "./task-state.ts";
+
 export function jobDisplayName(job: {
   program?: unknown;
   command?: string[] | null;
@@ -29,12 +32,22 @@ export function formatTaskListSummary(
     const j = (raw && typeof raw === "object" ? raw : {}) as {
       id?: string;
       status?: string;
+      state?: MosTaskState;
+      verified?: boolean;
+      verifyReasons?: string[];
       program?: unknown;
       command?: string[] | null;
       shell?: string | null;
       label?: string | null;
     };
-    lines.push(`- ${j.id || "—"} · ${j.status || "—"} · ${jobDisplayName(j)}`);
+    const state = j.state
+      ? taskStateLine({
+        state: j.state,
+        verified: j.verified === true,
+        verifyReasons: j.verifyReasons,
+      })
+      : (j.status || "—");
+    lines.push(`- ${j.id || "—"} · ${state} · ${jobDisplayName(j)}`);
   }
   if (jobs.length > limit) lines.push(`…另有 ${jobs.length - limit} 条未列出`);
   if (!jobs.length) lines.push("- （暂无任务）");

@@ -1,6 +1,8 @@
 // 统一值班：四分部在岗 + 命名空间里任务运行时状态 + 账货是否可读。
-import { getFile, getRecord, listTasks, openClient, s3dfsHealth } from "../src/client.ts";
-import { cargoLine, summarizeJob } from "../src/status-view.ts";
+import { getFile, getRecord, listTasks, openClient, s3dfsHealth, serviceOrigin } from "../src/client.ts";
+import { cargoLine, summarizeJob, taskStateLine } from "../src/status-view.ts";
+import { isVerified } from "../src/task-record.ts";
+import type { MosTaskState } from "../src/task-state.ts";
 
 const root = import.meta.dir + "/..";
 const { env, namespace } = await openClient(root);
@@ -22,9 +24,9 @@ function paint(ok: boolean, good: string, bad: string): string {
   return ok ? `${color.green}${good}${color.reset}` : `${color.red}${bad}${color.reset}`;
 }
 
-const record = await probe(`http://127.0.0.1:${env.RECORD_PORT ?? "9820"}/_dleveldb/chord/ping`);
+const record = await probe(`${serviceOrigin(env, "record")}/_dleveldb/chord/ping`);
 const disk = await s3dfsHealth(env);
-const task = await probe(`http://127.0.0.1:${env.STARDUST_API_PORT ?? "9740"}/health`);
+const task = await probe(`${serviceOrigin(env, "stardust")}/health`);
 // 队列口可能要令牌，能连上即视为工人进程在。
 const queue = await probe(`http://127.0.0.1:${env.STARDUST_QUEUE_PORT ?? "9750"}/`);
 const recordOk = record.ok;
@@ -40,7 +42,7 @@ type Overview = {
 let overview: Overview = {};
 if (taskOk) {
   try {
-    const res = await fetch(`http://127.0.0.1:${env.STARDUST_API_PORT}/v1/overview`, {
+    const res = await fetch(`${serviceOrigin(env, "stardust")}/v1/overview`, {
       headers: { authorization: `Bearer ${token}` },
       signal: AbortSignal.timeout(3000),
     });
@@ -82,6 +84,8 @@ const lines: string[] = [
 type JobRow = {
   id?: string;
   status?: string;
+  state?: MosTaskState;
+  verified?: boolean;
   namespace?: string | null;
   program?: string | { name?: string } | null;
   shell?: string | null;
@@ -118,14 +122,31 @@ if (jobs.length === 0) {
     let files = 0;
     let filesOk = 0;
     let programFromRecord = "";
+    let stateLine = "";
+    let jobWithState: typeof job = job;
     try {
       const record = JSON.parse(raw) as {
         program?: string;
+        state?: MosTaskState;
+        verified?: boolean;
+        verifyReasons?: string[];
         outputs?: { bucket?: string; result?: string };
         files?: { bucket: string; key: string }[];
         ui?: { kind?: string; url?: string; note?: string };
       };
       programFromRecord = record.program ?? "";
+      const mosState = record.state ?? (record.verified ? "succeeded" : undefined);
+      stateLine = taskStateLine({
+        state: mosState,
+        verified: isVerified(record),
+        ...(record.verifyReasons ? { verifyReasons: record.verifyReasons } : {}),
+      });
+      jobWithState = {
+        ...job,
+        program: programFromRecord || job.program,
+        ...(mosState ? { state: mosState } : {}),
+        ...(typeof record.verified === "boolean" ? { verified: record.verified } : {}),
+      };
       if (record.outputs?.bucket && record.outputs.result) {
         if (record.outputs.result.startsWith("gui/")) {
           resultOk = true; // GUI 任务结果不在 stardust 对象键上
@@ -142,8 +163,9 @@ if (jobs.length === 0) {
       }
       if (record.ui?.kind) {
         const uiBit = record.ui.url ? `${record.ui.kind} ${record.ui.url}` : record.ui.kind;
-        lines.push(`  ${summarizeJob({ ...job, program: programFromRecord || job.program })}`);
+        lines.push(`  ${summarizeJob(jobWithState)}`);
         lines.push(`    ${color.cyan}界面 ${uiBit}${color.reset}`);
+        if (stateLine.includes("（")) lines.push(`    ${color.cyan}${stateLine}${color.reset}`);
         const note = cargoLine({ record: true, result: resultOk, files, filesOk });
         const painted = note === "账货可读" ? `${color.green}${note}${color.reset}` : `${color.cyan}${note}${color.reset}`;
         lines.push(`    ${painted}`);
@@ -152,7 +174,9 @@ if (jobs.length === 0) {
     } catch {
       resultOk = false;
     }
-    lines.push(`  ${summarizeJob({ ...job, program: programFromRecord || job.program })}`);
+    lines.push(`  ${summarizeJob(jobWithState)}`);
+    // 摘要已经写了状态短语；这里只在核实原因需要展开时再补一行。
+    if (stateLine.includes("（")) lines.push(`    ${color.cyan}${stateLine}${color.reset}`);
     const note = cargoLine({ record: true, result: resultOk, files, filesOk });
     const painted = note === "账货可读" ? `${color.green}${note}${color.reset}` : `${color.cyan}${note}${color.reset}`;
     lines.push(`    ${painted}`);

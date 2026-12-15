@@ -20,4 +20,15 @@ describe("task-list-view", () => {
     expect(text).not.toContain('"idempotencyKey"');
     expect(text).not.toMatch(/^\s*\{/);
   });
+
+  test("统一状态优先于 stardust 原文，未核实不写成完成", () => {
+    const text = formatTaskListSummary({
+      jobs: [
+        { id: "job_c", status: "succeeded", state: "verifying", verified: false, verifyReasons: ["结果对象缺失或为空"] },
+        { id: "job_d", status: "succeeded", state: "succeeded", verified: true },
+      ],
+    });
+    expect(text).toContain("job_c · 核对结果中（结果对象缺失或为空）");
+    expect(text).toContain("job_d · 已完成并核实");
+  });
 });

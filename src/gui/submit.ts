@@ -1,9 +1,11 @@
 /** 本机 GUI 提交：写任务账，并可挂住浏览器入口供驾驶台打开。 */
+import os from "node:os";
 import path from "node:path";
 import { putRecord, type SystemEnv } from "../client.ts";
 import { businessIdempotencyKey } from "../idempotency.ts";
+import { buildNodeIdentity, nodeIdentityKey } from "../node-identity.ts";
 import { guiTransportOf, hostOs, type Program } from "../place.ts";
-import { buildTaskRecord, type FileRef } from "../task-record.ts";
+import { buildTaskRecord, type FileRef, type TaskRecord } from "../task-record.ts";
 import { detectGuiCapability } from "./capability.ts";
 import { runCommandWithGui } from "./session.ts";
 
@@ -58,16 +60,44 @@ export async function submitGuiLocal(input: {
     awaitUiHold: input.awaitUiHold !== false,
   });
   if (ran.exitCode !== 0) {
+    // 失败也留账：驾驶台与值班要能看到这次 GUI 任务为何没成。
+    const failedId = `gui_${Date.now().toString(36)}`;
+    const failedAt = Date.now();
+    const failedBase = buildTaskRecord({
+      id: failedId,
+      program: input.program.name,
+      namespace: input.namespace,
+      node: "local",
+      inputs,
+      files,
+      outputs: {
+        bucket: "stardust",
+        log: `gui/${failedId}/log`,
+        result: `gui/${failedId}/result`,
+      },
+      ui: ran.ui,
+      now: failedAt,
+    });
+    const failed: TaskRecord = {
+      ...failedBase,
+      state: "failed",
+      verified: false,
+      exitCode: ran.exitCode,
+      startedAt: failedAt,
+      finishedAt: failedAt,
+      durationMs: 0,
+      lastError: `GUI 任务退出码 ${ran.exitCode}`,
+    };
+    try {
+      await putRecord(input.env, input.namespace, `task/${failedId}`, JSON.stringify(failed));
+    } catch {
+      // 记录写不进也不能掩盖原始失败
+    }
     throw new Error(`GUI 任务退出码 ${ran.exitCode}。${ran.ui.note}\n${ran.log}`.trim());
   }
   const jobId = `gui_${Date.now().toString(36)}`;
-  await putRecord(input.env, input.namespace, `node/local`, JSON.stringify({
-    id: "local",
-    os: hostOs(),
-    arch: process.arch,
-    gui: detectGuiCapability(),
-  }));
-  await putRecord(input.env, input.namespace, `task/${jobId}`, JSON.stringify(buildTaskRecord({
+  const now = Date.now();
+  const base = buildTaskRecord({
     id: jobId,
     program: input.program.name,
     namespace: input.namespace,
@@ -80,7 +110,31 @@ export async function submitGuiLocal(input: {
       result: `gui/${jobId}/result`,
     },
     ui: ran.ui,
-  })));
+    now,
+  });
+  // GUI 是同步跑完的：退出码已拿到，标记为已核实，避免停在 verifying。
+  const done: TaskRecord = {
+    ...base,
+    state: "succeeded",
+    verified: true,
+    exitCode: 0,
+    startedAt: now,
+    finishedAt: Date.now(),
+    durationMs: Date.now() - now,
+  };
+  await putRecord(input.env, input.namespace, `task/${jobId}`, JSON.stringify(done));
+  await putRecord(
+    input.env,
+    input.namespace,
+    nodeIdentityKey("local"),
+    JSON.stringify(buildNodeIdentity({
+      nodeId: "local",
+      os: hostOs(),
+      arch: process.arch,
+      hostname: os.hostname(),
+      capabilities: { wasm: input.env.WASM === "1", gui: detectGuiCapability() },
+    })),
+  );
   return {
     job: { id: jobId, status: "succeeded", program: input.program.name },
     created: true,

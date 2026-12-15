@@ -37,12 +37,29 @@ Matrix-OS，简写 Mos。它是 Decentralized Distributed Operating System。合
 
 | 落点 | 键或路径 | 内容 |
 | --- | --- | --- |
-| 分布式 KVDB `mos` | `node/<id>` | 节点系统和 CPU |
-| 分布式 KVDB `mos` | `task/<id>` | 任务编号、程序名、命名空间、`inputs`、`outputs` |
+| 分布式 KVDB `mos` | `node/<id>` | 统一节点身份：系统、CPU、能力、指纹、心跳 |
+| 分布式 KVDB `mos` | `task/<id>` | 任务编号、程序名、命名空间、`state`、`verified`、`inputs`、`outputs` |
+| 分布式 KVDB `mos` | `audit/<时间戳>-<序号>` | 管理动作留痕：谁、何时、对什么、成没成 |
 | 分布式 S3DFS 桶 `stardust` | `ns/<namespace>/jobs/<id>/log` 与 `…/result` | 由分布式任务处理写入；读时不要再加运维命名空间前缀 |
 | 分布式 S3DFS `mos` | 业务文件键（桶 `files` 等） | 仅已关闭的整份文件 |
 
 `task/<id>` 的 `outputs` 至少包含 `bucket`、`log`、`result`。`inputs` 与 `files` 为对象引用数组；没有时为空数组。`files` 是业务上交进分布式 S3DFS 的输出。
+
+### 任务状态（统一）
+
+四个分部各有自己的状态，对外只认这一套：
+
+```
+submitted → scheduled → running → verifying → succeeded
+                ↘ rejected      ↘ failed / cancelled
+```
+
+- `state` 是 MOS 状态；`status` 保留 stardust 原文，只作排查用。
+- **stardust 的 `succeeded` 只代表进程退出码为 0**，一律先折成 `verifying`。
+- 只有「退出码 0 + 结果对象非空 + 业务文件齐」才写 `succeeded` 且 `verified: true`。缺什么就留在 `verifying`，写进 `verifyReasons`。
+- 非法流转被拒绝：已经 `failed` 的记录不会被晚到的成功改回 `succeeded`。
+- 记录里带 `submittedAt` / `startedAt` / `finishedAt` / `durationMs` / `exitCode` / `resultBytes`。
+- 停在 `verifying` 的记录可以补核：`operate` 的 `verify`，或 `POST /api/verify`（`{"id": "job_..."}`）。
 
 提交可带 `idempotencyKey`。不带时由程序名与 `inputs`/`files` 稳定算出。同一键重复提交只保留一件工作（`created=false`）。
 

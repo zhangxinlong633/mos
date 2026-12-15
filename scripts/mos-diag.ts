@@ -5,7 +5,9 @@
  */
 import { existsSync } from "node:fs";
 import { resolve } from "node:path";
-import { listTasks, openClient, s3dfsHealth } from "../src/client.ts";
+import { getRecord, listTasks, openClient, s3dfsHealth, scanRecordKeys } from "../src/client.ts";
+import { formatAuditLine, sortAuditEntries, type AuditEntry } from "../src/audit.ts";
+import { isStale, type NodeIdentity } from "../src/node-identity.ts";
 
 const root = resolve(import.meta.dir, "..");
 const { env, namespace } = await openClient(root);
@@ -315,14 +317,71 @@ async function diagNeo(): Promise<string[]> {
   return lines;
 }
 
+/** 审计与统一节点身份：谁在什么时候做了什么，哪些节点在岗。 */
+async function diagAudit(): Promise<string[]> {
+  const lines = [`${c.bold}统一审计与节点身份${c.reset}`];
+  try {
+    const keys = await scanRecordKeys(env, namespace, "audit/", 200);
+    if (keys.length === 0) {
+      lines.push(line("审计", "还没有管理动作记录"));
+    } else {
+      lines.push(line("审计条数", `${keys.length}（展示最近 5 条）`));
+      const recent = await Promise.all(keys.slice(-5).map(async (key) => {
+        const raw = await getRecord(env, namespace, key).catch(() => null);
+        if (!raw) return null;
+        try {
+          return { ...(JSON.parse(raw) as AuditEntry), key };
+        } catch {
+          return null;
+        }
+      }));
+      for (const entry of sortAuditEntries(recent.filter((e): e is AuditEntry => e !== null))) {
+        lines.push(`  - ${formatAuditLine(entry)}`);
+      }
+    }
+  } catch (err) {
+    lines.push(line("审计", `读取失败：${err instanceof Error ? err.message : String(err)}`));
+  }
+
+  try {
+    const keys = await scanRecordKeys(env, namespace, "node/", 50);
+    if (keys.length === 0) {
+      lines.push(line("节点身份", "还没有统一身份记录（旧格式不算）"));
+    } else {
+      const nodes: NodeIdentity[] = [];
+      for (const key of keys) {
+        const raw = await getRecord(env, namespace, key).catch(() => null);
+        if (!raw) continue;
+        try {
+          nodes.push(JSON.parse(raw) as NodeIdentity);
+        } catch {
+          // 跳过旧格式
+        }
+      }
+      const now = Date.now();
+      lines.push(line("节点身份", `${nodes.length} 台`));
+      for (const node of nodes) {
+        const stale = isStale(node, now);
+        const gui = node.capabilities.gui.length ? node.capabilities.gui.join("|") : "无";
+        const heartbeat = stale ? `${c.red}失联${c.reset}` : "在岗";
+        lines.push(`  - ${node.nodeId} ${node.os}/${node.arch} · wasm ${node.capabilities.wasm ? "开" : "关"} · gui ${gui} · ${heartbeat}`);
+      }
+    }
+  } catch (err) {
+    lines.push(line("节点身份", `读取失败：${err instanceof Error ? err.message : String(err)}`));
+  }
+  return lines;
+}
+
 const sections: string[] = [];
 if (part === "kvdb" || part === "record" || part === "all") sections.push((await diagKvdb()).join("\n"));
 if (part === "fs" || part === "s3dfs" || part === "all") sections.push((await diagFs()).join("\n"));
 if (part === "tasks" || part === "task" || part === "all") sections.push((await diagTasks()).join("\n"));
+if (part === "audit" || part === "all") sections.push((await diagAudit()).join("\n"));
 if (part === "neo" || part === "all") sections.push((await diagNeo()).join("\n"));
 
 if (!sections.length) {
-  console.log("用法：mos-diag.ts [all|kvdb|fs|tasks|neo] [full]");
+  console.log("用法：mos-diag.ts [all|kvdb|fs|tasks|audit|neo] [full]");
   process.exit(2);
 }
 
