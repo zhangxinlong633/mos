@@ -1044,6 +1044,9 @@ async function askNeo(
 const server = Bun.serve({
   hostname: "0.0.0.0",
   port,
+  // Bun 默认 10s 就掐断请求；stardust 的列表接口在任务多时要 8s 以上，
+  // 一旦叠加就会 502。放宽到 120s，真正的超时由各客户端的 AbortSignal 管。
+  idleTimeout: 120,
   async fetch(req) {
     const url = new URL(req.url);
     const reqHost = req.headers.get("host") || `127.0.0.1:${port}`;
