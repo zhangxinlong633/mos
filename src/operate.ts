@@ -328,7 +328,6 @@ async function runDelete(): Promise<void> {
 }
 
 async function runSubmit(): Promise<void> {
-  await requireStorage();
   if (!req.program) throw new Error("submit 需要 program，指向一份程序清单。");
   const program = (await Bun.file(path.resolve(root, req.program)).json()) as Program;
   if (!program.command?.length) throw new Error("这份清单没有 command，当前入口只把命令交给分布式任务处理。");
@@ -347,6 +346,11 @@ async function runSubmit(): Promise<void> {
   const chosen = select(program, nodes);
   const inputs = parseRefs(req.inputs, "inputs");
   const files = parseRefs(req.files, "files");
+  // 只有真的要读写业务文件时才要求分布式FS 健康。
+  // echo 这类不碰文件的程序不该被文件系统的健康状态拦住。
+  if (inputs.length > 0 || files.length > 0) {
+    await requireStorage();
+  }
   const idempotencyKey = businessIdempotencyKey({
     program: program.name,
     explicit: req.idempotencyKey,

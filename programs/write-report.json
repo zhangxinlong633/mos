@@ -1,0 +1,10 @@
+{
+  "name": "write-report",
+  "os": "any",
+  "arch": "any",
+  "command": [
+    "sh",
+    "-c",
+    "printf 'report from %s at %s\\n' \"$(hostname)\" \"$(date -Is)\" | curl -fsS -X PUT -H \"x-s3dfs-namespace: $MOS_NAMESPACE\" --data-binary @- \"$MOS_OUTPUT_0\" && echo wrote $MOS_OUTPUT_0"
+  ]
+}

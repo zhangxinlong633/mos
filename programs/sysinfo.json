@@ -1,0 +1,10 @@
+{
+  "name": "sysinfo",
+  "os": "any",
+  "arch": "any",
+  "command": [
+    "sh",
+    "-c",
+    "echo host=$(hostname); echo kernel=$(uname -sr); echo arch=$(uname -m); echo now=$(date -Is)"
+  ]
+}
