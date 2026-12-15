@@ -21,6 +21,20 @@ describe("remoteFileEnv", () => {
     expect(env.MOS_INPUT_0).toBe("http://127.0.0.1:9000/files/in.txt");
     expect(env.MOS_OUTPUT_0).toBe("http://127.0.0.1:9000/files/out.txt");
   });
+
+  test("有 S3 密钥时输入输出用预签名 URL", () => {
+    const env = remoteFileEnv({
+      apiBase: "http://127.0.0.1:9000",
+      namespace: "mos",
+      inputs: [{ bucket: "files", key: "in.txt" }],
+      files: [{ bucket: "files", key: "out.txt" }],
+      credentials: { accessKey: "k", secretKey: "s", region: "us-east-1" },
+      now: new Date("2026-12-15T12:00:00Z"),
+    });
+    expect(env.MOS_INPUT_0).toContain("X-Amz-Signature=");
+    expect(env.MOS_OUTPUT_0).toContain("X-Amz-Signature=");
+    expect(env.MOS_INPUT_0).toContain("X-Amz-SignedHeaders=host");
+  });
 });
 
 describe("localNames", () => {

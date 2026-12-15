@@ -1,6 +1,7 @@
 // Mos 调用分布式 KVDB、分布式 S3DFS、分布式任务处理。每次都带上命名空间。
 import { loadSystemEnv, mosNamespace } from "./namespace.ts";
 import { isS3dfsHealthy } from "./ready.ts";
+import { s3Credentials, signS3Request } from "./s3-sign.ts";
 
 export type SystemEnv = Record<string, string>;
 
@@ -13,9 +14,32 @@ function auth(env: SystemEnv): Record<string, string> {
   return { authorization: `Bearer ${env.STARDUST_TOKEN ?? ""}` };
 }
 
+
+export function serviceOrigin(env: SystemEnv, kind: "record" | "s3dfs" | "stardust"): string {
+  if (kind === "record") {
+    if (env.RECORD_URL) return env.RECORD_URL.replace(/\/$/, "");
+    const host = env.RECORD_HOST ?? "127.0.0.1";
+    const port = env.RECORD_PORT ?? "9820";
+    const scheme = env.RECORD_SCHEME ?? "http";
+    return `${scheme}://${host}:${port}`;
+  }
+  if (kind === "s3dfs") {
+    if (env.S3DFS_API_URL) return env.S3DFS_API_URL.replace(/\/$/, "");
+    const host = env.S3DFS_API_HOST ?? "127.0.0.1";
+    const port = env.S3DFS_API_PORT ?? "9000";
+    const scheme = env.S3DFS_API_SCHEME ?? "http";
+    return `${scheme}://${host}:${port}`;
+  }
+  if (env.STARDUST_API_URL) return env.STARDUST_API_URL.replace(/\/$/, "");
+  const host = env.STARDUST_API_HOST ?? "127.0.0.1";
+  const port = env.STARDUST_API_PORT ?? "9740";
+  const scheme = env.STARDUST_API_SCHEME ?? "http";
+  return `${scheme}://${host}:${port}`;
+}
+
+
 export async function putRecord(env: SystemEnv, namespace: string, key: string, body: Uint8Array | string): Promise<void> {
-  const port = env.RECORD_PORT ?? "9820";
-  const res = await fetch(`http://127.0.0.1:${port}/_dleveldb/kv/put`, {
+  const res = await fetch(`${serviceOrigin(env, "record")}/_dleveldb/kv/put`, {
     method: "POST",
     headers: {
       "x-dleveldb-namespace": namespace,
@@ -28,8 +52,7 @@ export async function putRecord(env: SystemEnv, namespace: string, key: string, 
 }
 
 export async function getRecord(env: SystemEnv, namespace: string, key: string): Promise<string | null> {
-  const port = env.RECORD_PORT ?? "9820";
-  const res = await fetch(`http://127.0.0.1:${port}/_dleveldb/kv/get?key=${encodeURIComponent(key)}`, {
+  const res = await fetch(`${serviceOrigin(env, "record")}/_dleveldb/kv/get?key=${encodeURIComponent(key)}`, {
     headers: { "x-dleveldb-namespace": namespace },
   });
   if (res.status === 404) return null;
@@ -38,8 +61,7 @@ export async function getRecord(env: SystemEnv, namespace: string, key: string):
 }
 
 export async function deleteRecord(env: SystemEnv, namespace: string, key: string): Promise<boolean> {
-  const port = env.RECORD_PORT ?? "9820";
-  const res = await fetch(`http://127.0.0.1:${port}/_dleveldb/kv/delete`, {
+  const res = await fetch(`${serviceOrigin(env, "record")}/_dleveldb/kv/delete`, {
     method: "POST",
     headers: {
       "content-type": "application/json",
@@ -59,8 +81,7 @@ export async function scanRecordKeys(
   prefix: string,
   maxKeys = 40,
 ): Promise<string[]> {
-  const port = env.RECORD_PORT ?? "9820";
-  const res = await fetch(`http://127.0.0.1:${port}/_dleveldb/kv/scan`, {
+  const res = await fetch(`${serviceOrigin(env, "record")}/_dleveldb/kv/scan`, {
     method: "POST",
     headers: {
       "content-type": "application/json",
@@ -75,9 +96,8 @@ export async function scanRecordKeys(
 }
 
 export async function s3dfsHealth(env: SystemEnv): Promise<{ ok: boolean; body: unknown }> {
-  const port = env.S3DFS_API_PORT ?? "9000";
   try {
-    const res = await fetch(`http://127.0.0.1:${port}/_s3dfs/health`, { signal: AbortSignal.timeout(2000) });
+    const res = await fetch(`${serviceOrigin(env, "s3dfs")}/_s3dfs/health`, { signal: AbortSignal.timeout(2000) });
     const text = await res.text();
     let body: unknown = text;
     try {
@@ -95,20 +115,33 @@ function s3Headers(namespace: string): Record<string, string> {
   return namespace ? { "x-s3dfs-namespace": namespace } : {};
 }
 
+function s3SignedHeaders(
+  env: SystemEnv,
+  method: string,
+  url: URL,
+  namespace: string,
+  body?: Uint8Array | string,
+): Record<string, string> {
+  const headers = s3Headers(namespace);
+  const credentials = s3Credentials(env);
+  if (!credentials) return headers;
+  return { ...headers, ...signS3Request({ method, url, body, credentials }) };
+}
+
 export async function putFile(env: SystemEnv, namespace: string, bucket: string, key: string, body: Uint8Array | string): Promise<void> {
-  const port = env.S3DFS_API_PORT ?? "9000";
-  const res = await fetch(`http://127.0.0.1:${port}/${bucket}/${key.split("/").map(encodeURIComponent).join("/")}`, {
+  const url = new URL(`${serviceOrigin(env, "s3dfs")}/${bucket}/${key.split("/").map(encodeURIComponent).join("/")}`);
+  const res = await fetch(url, {
     method: "PUT",
-    headers: s3Headers(namespace),
+    headers: s3SignedHeaders(env, "PUT", url, namespace, body),
     body: typeof body === "string" ? body : body,
   });
   if (!res.ok) throw new Error(`文件没有写进 ${namespace || "默认"}：${res.status}`);
 }
 
 export async function getFile(env: SystemEnv, namespace: string, bucket: string, key: string): Promise<string | null> {
-  const port = env.S3DFS_API_PORT ?? "9000";
-  const res = await fetch(`http://127.0.0.1:${port}/${bucket}/${key.split("/").map(encodeURIComponent).join("/")}`, {
-    headers: s3Headers(namespace),
+  const url = new URL(`${serviceOrigin(env, "s3dfs")}/${bucket}/${key.split("/").map(encodeURIComponent).join("/")}`);
+  const res = await fetch(url, {
+    headers: s3SignedHeaders(env, "GET", url, namespace),
   });
   if (res.status === 404) return null;
   if (!res.ok) throw new Error(`文件没有读到 ${namespace || "默认"}/${key}：${res.status}`);
@@ -121,9 +154,9 @@ export async function getFileBytes(
   bucket: string,
   key: string,
 ): Promise<{ bytes: Uint8Array; contentType: string } | null> {
-  const port = env.S3DFS_API_PORT ?? "9000";
-  const res = await fetch(`http://127.0.0.1:${port}/${bucket}/${key.split("/").map(encodeURIComponent).join("/")}`, {
-    headers: s3Headers(namespace),
+  const url = new URL(`${serviceOrigin(env, "s3dfs")}/${bucket}/${key.split("/").map(encodeURIComponent).join("/")}`);
+  const res = await fetch(url, {
+    headers: s3SignedHeaders(env, "GET", url, namespace),
   });
   if (res.status === 404) return null;
   if (!res.ok) throw new Error(`文件没有读到 ${namespace || "默认"}/${key}：${res.status}`);
@@ -137,8 +170,7 @@ export async function submitTask(env: SystemEnv, namespace: string, input: {
   command?: string[];
   env?: Record<string, string>;
 }): Promise<{ job?: { id?: string; logKey?: string; resultKey?: string; status?: string }; created?: boolean }> {
-  const port = env.STARDUST_API_PORT ?? "9740";
-  const res = await fetch(`http://127.0.0.1:${port}/v1/jobs`, {
+  const res = await fetch(`${serviceOrigin(env, "stardust")}/v1/jobs`, {
     method: "POST",
     headers: { "content-type": "application/json", ...auth(env) },
     body: JSON.stringify({ ...input, namespace }),
@@ -161,8 +193,7 @@ export async function waitTask(env: SystemEnv, id: string, attempts = 40): Promi
 }
 
 export async function listTasks(env: SystemEnv, namespace: string): Promise<unknown> {
-  const port = env.STARDUST_API_PORT ?? "9740";
-  const res = await fetch(`http://127.0.0.1:${port}/v1/jobs?namespace=${encodeURIComponent(namespace)}`, {
+  const res = await fetch(`${serviceOrigin(env, "stardust")}/v1/jobs?namespace=${encodeURIComponent(namespace)}`, {
     headers: auth(env),
   });
   const text = await res.text();
@@ -171,8 +202,7 @@ export async function listTasks(env: SystemEnv, namespace: string): Promise<unkn
 }
 
 export async function getTask(env: SystemEnv, id: string): Promise<unknown> {
-  const port = env.STARDUST_API_PORT ?? "9740";
-  const res = await fetch(`http://127.0.0.1:${port}/v1/jobs/${encodeURIComponent(id)}`, {
+  const res = await fetch(`${serviceOrigin(env, "stardust")}/v1/jobs/${encodeURIComponent(id)}`, {
     headers: auth(env),
   });
   const text = await res.text();
@@ -181,8 +211,7 @@ export async function getTask(env: SystemEnv, id: string): Promise<unknown> {
 }
 
 export async function cancelTask(env: SystemEnv, id: string): Promise<unknown> {
-  const port = env.STARDUST_API_PORT ?? "9740";
-  const res = await fetch(`http://127.0.0.1:${port}/v1/jobs/${encodeURIComponent(id)}/cancel`, {
+  const res = await fetch(`${serviceOrigin(env, "stardust")}/v1/jobs/${encodeURIComponent(id)}/cancel`, {
     method: "POST",
     headers: auth(env),
   });
@@ -192,8 +221,7 @@ export async function cancelTask(env: SystemEnv, id: string): Promise<unknown> {
 }
 
 export async function getTaskLog(env: SystemEnv, id: string): Promise<string> {
-  const port = env.STARDUST_API_PORT ?? "9740";
-  const res = await fetch(`http://127.0.0.1:${port}/v1/jobs/${encodeURIComponent(id)}/log`, {
+  const res = await fetch(`${serviceOrigin(env, "stardust")}/v1/jobs/${encodeURIComponent(id)}/log`, {
     headers: auth(env),
   });
   const text = await res.text();
@@ -203,8 +231,7 @@ export async function getTaskLog(env: SystemEnv, id: string): Promise<string> {
 }
 
 export async function getTaskResult(env: SystemEnv, id: string): Promise<string> {
-  const port = env.STARDUST_API_PORT ?? "9740";
-  const res = await fetch(`http://127.0.0.1:${port}/v1/jobs/${encodeURIComponent(id)}/result`, {
+  const res = await fetch(`${serviceOrigin(env, "stardust")}/v1/jobs/${encodeURIComponent(id)}/result`, {
     headers: auth(env),
   });
   const text = await res.text();

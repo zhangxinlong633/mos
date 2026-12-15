@@ -7,3 +7,4 @@ apps/**/out/
 .bun/
 *.log
 .DS_Store
+config/system.local.env

@@ -1,9 +1,29 @@
 import type { FileRef } from "./task-record.ts";
+import { presignS3Url, type S3Credentials } from "./s3-sign.ts";
 
 export function objectUrl(apiBase: string, ref: FileRef): string {
   const base = apiBase.replace(/\/$/, "");
   const key = ref.key.split("/").map(encodeURIComponent).join("/");
   return `${base}/${encodeURIComponent(ref.bucket)}/${key}`;
+}
+
+function fileUrl(
+  apiBase: string,
+  ref: FileRef,
+  method: "GET" | "PUT",
+  credentials: S3Credentials | null | undefined,
+  expiresSec?: number,
+  now?: Date,
+): string {
+  const url = objectUrl(apiBase, ref);
+  if (!credentials) return url;
+  return presignS3Url({
+    method,
+    url: new URL(url),
+    credentials,
+    expiresSec,
+    now,
+  });
 }
 
 /** 任务环境：输入/输出都是 s3dfs URL，供沙箱内用网络读写（不经家目录）。 */
@@ -12,16 +32,19 @@ export function remoteFileEnv(input: {
   namespace: string;
   inputs: FileRef[];
   files: FileRef[];
+  credentials?: S3Credentials | null;
+  expiresSec?: number;
+  now?: Date;
 }): Record<string, string> {
   const env: Record<string, string> = {
     MOS_NAMESPACE: input.namespace,
     MOS_S3: input.apiBase.replace(/\/$/, ""),
   };
   input.inputs.forEach((ref, i) => {
-    env[`MOS_INPUT_${i}`] = objectUrl(input.apiBase, ref);
+    env[`MOS_INPUT_${i}`] = fileUrl(input.apiBase, ref, "GET", input.credentials, input.expiresSec, input.now);
   });
   input.files.forEach((ref, i) => {
-    env[`MOS_OUTPUT_${i}`] = objectUrl(input.apiBase, ref);
+    env[`MOS_OUTPUT_${i}`] = fileUrl(input.apiBase, ref, "PUT", input.credentials, input.expiresSec, input.now);
   });
   return env;
 }
