@@ -14,8 +14,11 @@ export default function HomePage() {
         Web 站与控制台一体；业务仍由本机四分部承接。
       </p>
       <div className={styles.actions}>
-        <Link className={styles.primary} href="/console" prefetch>
-          打开控制台
+        <Link className={styles.primary} href="/neo" prefetch>
+          Neo 工作台
+        </Link>
+        <Link className={styles.secondary} href="/console" prefetch>
+          驾驶台
         </Link>
         <a className={styles.secondary} href="https://github.com/zhangxinlong633/mos" target="_blank" rel="noreferrer">
           仓库

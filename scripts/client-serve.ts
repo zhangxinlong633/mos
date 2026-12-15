@@ -16,20 +16,28 @@ import {
   putRecord,
   s3dfsHealth,
   scanRecordKeys,
+  serviceOrigin,
 } from "../src/client.ts";
 import { submitGuiLocal } from "../src/gui/submit.ts";
 import { wantGui, type Program } from "../src/place.ts";
-import { cargoLine } from "../src/status-view.ts";
-import type { FileRef, TaskRecord } from "../src/task-record.ts";
+import { handleWorkbench } from "./neo-workbench-api.ts";
+import { AuditEntry, auditKey, buildAuditEntry, formatAuditLine, sortAuditEntries } from "../src/audit.ts";
+import type { NodeIdentity } from "../src/node-identity.ts";
+import { cargoLine, taskStateLine } from "../src/status-view.ts";
+import { inferState, isVerified, type FileRef, type TaskRecord } from "../src/task-record.ts";
+import { foldStardustStatus, type MosTaskState } from "../src/task-state.ts";
 
 const root = path.resolve(process.env.MOS_ROOT ?? path.join(import.meta.dir, ".."));
 const port = Number(process.env.CLIENT_PORT ?? "9780");
 const webPort = Number(process.env.WEB_PORT ?? "3000");
 const { env, namespace } = await openClient(root);
 const neoBin = path.join(root, "deps/neoagent/neo");
-const neoConfig = (await Bun.file(path.join(root, ".neo/config.json5")).exists())
-  ? path.join(root, ".neo/config.json5")
-  : path.join(root, "config/config.json5");
+// MOS_NEO_CONFIG 可指向另一份配置（换模型、切 profile、验证），不必改带密钥的 .neo。
+const neoConfig = process.env.MOS_NEO_CONFIG?.trim()
+  ? path.resolve(root, process.env.MOS_NEO_CONFIG.trim())
+  : (await Bun.file(path.join(root, ".neo/config.json5")).exists())
+    ? path.join(root, ".neo/config.json5")
+    : path.join(root, "config/config.json5");
 const recentUploads: { bucket: string; key: string; bytes: number; at: string; mime?: string; name?: string }[] = [];
 const gatewayStartedAt = Date.now();
 
@@ -150,7 +158,7 @@ async function buildStorage(prefetched?: {
   disk?: Awaited<ReturnType<typeof s3dfsHealth>>;
 }) {
   const [record, disk, taskKeys] = await Promise.all([
-    prefetched?.record ?? probe(`http://127.0.0.1:${env.RECORD_PORT ?? "9820"}/_dleveldb/chord/ping`),
+    prefetched?.record ?? probe(`${serviceOrigin(env, "record")}/_dleveldb/chord/ping`),
     prefetched?.disk ?? s3dfsHealth(env),
     scanRecordKeys(env, namespace, "task/", 200).catch(() => [] as string[]),
   ]);
@@ -212,17 +220,18 @@ async function taskSummaryCounts(): Promise<Record<string, number>> {
 
 async function buildStatus() {
   const token = env.STARDUST_TOKEN ?? "";
+  const taskOrigin = serviceOrigin(env, "stardust");
   const [record, disk, task, queue, diskProbe] = await Promise.all([
-    probe(`http://127.0.0.1:${env.RECORD_PORT ?? "9820"}/_dleveldb/chord/ping`),
+    probe(`${serviceOrigin(env, "record")}/_dleveldb/chord/ping`),
     s3dfsHealth(env),
-    probe(`http://127.0.0.1:${env.STARDUST_API_PORT ?? "9740"}/health`),
+    probe(`${taskOrigin}/health`),
     probe(`http://127.0.0.1:${env.STARDUST_QUEUE_PORT ?? "9750"}/`),
-    probe(`http://127.0.0.1:${env.S3DFS_API_PORT ?? "9000"}/_s3dfs/health`),
+    probe(`${serviceOrigin(env, "s3dfs")}/_s3dfs/health`),
   ]);
   const taskReady = task.ok && queue.reach;
 
   const overviewP = taskReady
-    ? fetch(`http://127.0.0.1:${env.STARDUST_API_PORT}/v1/overview`, {
+    ? fetch(`${taskOrigin}/v1/overview`, {
       headers: { authorization: `Bearer ${token}` },
       signal: AbortSignal.timeout(3000),
     }).then(async (res) => {
@@ -342,6 +351,13 @@ type TaskView = {
   node?: string;
   waiting?: boolean;
   runtime?: RuntimeView;
+  /** MOS 统一状态。UI 与值班只认这个，不直接认 stardust 的 succeeded。 */
+  state?: MosTaskState;
+  statePhrase?: string;
+  /** 结果与业务文件都已核实；false 时不显示成已完成。 */
+  verified?: boolean;
+  verifyReasons?: string[];
+  durationMs?: number;
 };
 
 function runtimePhrase(status: string | undefined): string {
@@ -382,7 +398,12 @@ async function enrichTask(
   const rec = await readTaskRecord(id);
   const program = rec?.program || base.program;
   const programPath = await programPathFor(program);
-  const status = base.status ?? base.job?.status ?? (rec?.waiting ? "queued" : rec ? "succeeded" : undefined);
+  const rawStatus = base.status ?? base.job?.status ?? (rec?.waiting ? "queued" : rec ? "succeeded" : undefined);
+  // 记录里的统一状态优先；记录没有时按 stardust 折叠，succeeded 只到 verifying。
+  const state: MosTaskState = rec
+    ? inferState(rec)
+    : foldStardustStatus(rawStatus);
+  const verified = rec ? isVerified(rec) : false;
   const cargo = await cargoOf(rec);
   const canViewResult = Boolean(
     !id.startsWith("gui_")
@@ -390,7 +411,16 @@ async function enrichTask(
   );
   return {
     id,
-    status,
+    status: rawStatus,
+    state,
+    statePhrase: taskStateLine({
+      state,
+      verified,
+      ...(rec?.verifyReasons ? { verifyReasons: rec.verifyReasons } : {}),
+    }),
+    verified,
+    ...(rec?.verifyReasons?.length ? { verifyReasons: rec.verifyReasons } : {}),
+    ...(rec?.durationMs !== undefined ? { durationMs: rec.durationMs } : {}),
     program,
     programPath,
     ui: publicUi(rec?.ui ?? base.ui, reqHost),
@@ -403,7 +433,7 @@ async function enrichTask(
     outputs: rec?.outputs,
     node: rec?.node,
     waiting: rec?.waiting,
-    runtime: runtimeFromJob(base.job, status),
+    runtime: runtimeFromJob(base.job, rawStatus),
   };
 }
 
@@ -448,9 +478,76 @@ async function buildTasks(reqHost: string) {
   return { jobs: [...byId.values()].slice(0, 40), namespace };
 }
 
+/** 统一审计：网关的管理动作也留痕。 */
+let auditSeq = 0;
+
+async function writeAudit(input: {
+  action: string;
+  target: string;
+  ok: boolean;
+  detail?: Record<string, unknown>;
+  error?: string;
+}): Promise<void> {
+  const now = Date.now();
+  auditSeq += 1;
+  const entry = buildAuditEntry({
+    actor: process.env.MOS_ACTOR || "console",
+    action: input.action,
+    target: input.target,
+    ok: input.ok,
+    namespace,
+    now,
+    ...(input.detail ? { detail: input.detail } : {}),
+    ...(input.error ? { error: input.error } : {}),
+  });
+  try {
+    await putRecord(env, namespace, auditKey({ now, seq: auditSeq }), JSON.stringify(entry));
+  } catch {
+    // 审计失败不拦业务
+  }
+}
+
+async function buildAudit(limit = 50) {
+  const want = Math.max(1, Math.min(200, limit));
+  // 键按时间升序，先多扫一些再取尾部的最近若干条。
+  const keys = await scanRecordKeys(env, namespace, "audit/", 200).catch(() => [] as string[]);
+  const entries: AuditEntry[] = [];
+  for (const key of keys.slice(-want)) {
+    const raw = await getRecord(env, namespace, key).catch(() => null);
+    if (!raw) continue;
+    try {
+      entries.push({ ...(JSON.parse(raw) as AuditEntry), key });
+    } catch {
+      // 跳过坏记录
+    }
+  }
+  const sorted = sortAuditEntries(entries);
+  return {
+    namespace,
+    total: keys.length,
+    entries: sorted,
+    lines: sorted.map(formatAuditLine),
+  };
+}
+
+async function buildNodes() {
+  const keys = await scanRecordKeys(env, namespace, "node/", 50).catch(() => [] as string[]);
+  const nodes: NodeIdentity[] = [];
+  for (const key of keys) {
+    const raw = await getRecord(env, namespace, key).catch(() => null);
+    if (!raw) continue;
+    try {
+      nodes.push(JSON.parse(raw) as NodeIdentity);
+    } catch {
+      // 旧格式（只有 id/os/arch）不算统一身份
+    }
+  }
+  return { namespace, nodes };
+}
+
 async function submitProgram(
   programPath: string,
-  opts?: { idempotencyKey?: string; inputs?: FileRef[]; files?: FileRef[] },
+  opts?: { idempotencyKey?: string; inputs?: FileRef[]; files?: FileRef[]; wait?: boolean },
 ): Promise<{ ok: boolean; status: number; body: unknown }> {
   const abs = path.resolve(root, programPath);
   if (!(await Bun.file(abs).exists())) {
@@ -478,6 +575,12 @@ async function submitProgram(
       });
       return { ok: true, status: 200, body: result };
     } catch (err) {
+      await writeAudit({
+        action: "task.submit",
+        target: `program/${program.name}`,
+        ok: false,
+        error: err instanceof Error ? err.message : String(err),
+      });
       return { ok: false, status: 502, body: { error: err instanceof Error ? err.message : String(err) } };
     }
   }
@@ -494,6 +597,7 @@ async function submitProgram(
     idempotencyKey: opts?.idempotencyKey,
     inputs: opts?.inputs,
     files: opts?.files,
+    ...(opts?.wait ? { wait: true } : {}),
   }));
   proc.stdin.end();
   const [stdout, stderr] = await Promise.all([
@@ -770,13 +874,13 @@ async function probeJson(url: string, headers?: Record<string, string>): Promise
 
 /** 驾驶台快照：复用 status + 任务列表 + 轻量容量数字，不做逐条 FS 验货。 */
 async function buildCockpitSnapshot(): Promise<string> {
-  const recordPort = env.RECORD_PORT ?? "9820";
-  const s3Port = env.S3DFS_API_PORT ?? "9000";
+  const recordOrigin = serviceOrigin(env, "record");
+  const s3Origin = serviceOrigin(env, "s3dfs");
   const [status, listed, kvStats, fsCluster] = await Promise.all([
     buildStatus(),
     listTasks(env, namespace).catch(() => ({ jobs: [] as JobRow[] })),
-    probeJson(`http://127.0.0.1:${recordPort}/_dleveldb/stats`),
-    probeJson(`http://127.0.0.1:${s3Port}/_s3dfs/cluster`),
+    probeJson(`${recordOrigin}/_dleveldb/stats`),
+    probeJson(`${s3Origin}/_s3dfs/cluster`),
   ]);
   const planes = (status.planes || [])
     .map((p: { title?: string; ok?: boolean; ms?: number }) => {
@@ -836,6 +940,7 @@ async function askNeo(
   message: string,
   session = "cockpit",
   attachments: NeoAttachment[] = [],
+  opts: { onTool?: (name: string) => void } = {},
 ): Promise<{
   reply: string;
   session: string;
@@ -877,32 +982,62 @@ async function askNeo(
       // ignore
     }
   }, Number(process.env.CLIENT_NEO_TIMEOUT_MS ?? "120000"));
-  const [stdout, stderr] = await Promise.all([
-    new Response(proc.stdout).text(),
-    new Response(proc.stderr).text(),
-  ]);
+
+  // neo 会把 "neo tool: NAME" 打到 stderr；边读边转出去，前端就能逐条显示在做什么。
+  const seenTools: string[] = [];
+  const stderrP = (async () => {
+    const reader = proc.stderr.getReader();
+    const decoder = new TextDecoder();
+    let buffer = "";
+    let all = "";
+    for (;;) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      const chunk = decoder.decode(value, { stream: true });
+      all += chunk;
+      buffer += chunk;
+      const lines = buffer.split("\n");
+      buffer = lines.pop() ?? "";
+      for (const line of lines) {
+        const match = line.replace(/\u001b\[[0-9;]*m/g, "").match(/neo tool:\s*([\w.-]+)/);
+        if (match?.[1]) {
+          seenTools.push(match[1]);
+          try {
+            opts.onTool?.(match[1]);
+          } catch {
+            // 回调出错不影响主流程
+          }
+        }
+      }
+    }
+    return all;
+  })();
+
+  const stdoutP = new Response(proc.stdout).text();
+  const [out, stderr] = await Promise.all([stdoutP, stderrP]);
   clearTimeout(timer);
   const code = await proc.exited;
-  const out = stdout.trim();
+  const trimmed = out.trim();
   if (code !== 0) {
-    throw new Error((stderr || out || `neo 退出码 ${code}`).trim());
+    throw new Error((stderr || trimmed || `neo 退出码 ${code}`).trim());
   }
   try {
-    const body = JSON.parse(out) as {
+    const body = JSON.parse(trimmed) as {
       choices?: { message?: { content?: string } }[];
       neo?: { session?: string; role?: string; tools?: string[] };
     };
-    const reply = body.choices?.[0]?.message?.content?.trim() || out;
+    const reply = body.choices?.[0]?.message?.content?.trim() || trimmed;
+    const tools = body.neo?.tools?.length ? body.neo.tools : seenTools;
     return {
       reply,
       session: body.neo?.session || sid,
       role: body.neo?.role,
-      tools: body.neo?.tools,
+      tools: tools.length ? tools : undefined,
       raw: body,
       attachments,
     };
   } catch {
-    return { reply: out || "(没有回复)", session: sid, attachments };
+    return { reply: trimmed || "(没有回复)", session: sid, attachments };
   }
 }
 
@@ -925,17 +1060,62 @@ const server = Bun.serve({
     }
 
     try {
+      const workbench = await handleWorkbench(req, url, {
+        root,
+        env,
+        namespace,
+        neoConfig,
+        json,
+        askNeo: async (message, session, opts) => {
+          const replied = await askNeo(message, session, [], opts);
+          return { reply: replied.reply, session: replied.session, tools: replied.tools };
+        },
+      });
+      if (workbench) return workbench;
+
       if (url.pathname === "/api/status") {
         return json(await buildStatus());
       }
       if (url.pathname === "/api/storage") {
         return json(await buildStorage());
       }
+      if (url.pathname === "/api/audit" && req.method === "GET") {
+        return json(await buildAudit(Number(url.searchParams.get("limit") ?? "50") || 50));
+      }
+      if (url.pathname === "/api/nodes" && req.method === "GET") {
+        return json(await buildNodes());
+      }
       if (url.pathname === "/api/tasks" && req.method === "GET") {
         return json(await buildTasks(reqHost));
       }
+      if (url.pathname === "/api/verify" && req.method === "POST") {
+        const body = await req.json() as { id?: string };
+        if (!body.id) return json({ error: "需要 id" }, 400);
+        const proc = Bun.spawn(["bun", path.join(root, "src/operate.ts")], {
+          cwd: root,
+          stdin: "pipe",
+          stdout: "pipe",
+          stderr: "pipe",
+        });
+        proc.stdin.write(JSON.stringify({ op: "verify", id: body.id }));
+        proc.stdin.end();
+        const [stdout, stderr] = await Promise.all([
+          new Response(proc.stdout).text(),
+          new Response(proc.stderr).text(),
+        ]);
+        const code = await proc.exited;
+        const text = (stdout || stderr).trim();
+        if (code !== 0) {
+          return json({ error: text || `补核退出码 ${code}` }, 502);
+        }
+        try {
+          return json(JSON.parse(text));
+        } catch {
+          return json({ message: text });
+        }
+      }
       if (url.pathname === "/api/submit" && req.method === "POST") {
-        const body = await req.json() as { program?: string; idempotencyKey?: string; inputs?: FileRef[]; files?: FileRef[] };
+        const body = await req.json() as { program?: string; idempotencyKey?: string; inputs?: FileRef[]; files?: FileRef[]; wait?: boolean };
         if (!body.program) return json({ error: "需要 program" }, 400);
         const result = await submitProgram(body.program, body);
         if (result.ok && result.body && typeof result.body === "object" && result.body !== null) {

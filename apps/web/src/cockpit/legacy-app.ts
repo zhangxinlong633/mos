@@ -384,10 +384,47 @@ export function bootCockpit(): void {
     return status || "状态不明";
   }
 
+  /** 统一状态优先：网关给的 state 比 stardust 原文可信。 */
+  function mosState(j) {
+    return (j && (j.state || (j.verified === true ? "succeeded" : ""))) || "";
+  }
+
+  function taskPhrase(j) {
+    const state = mosState(j);
+    if (!state) return phrase(j && j.status);
+    if (state === "succeeded") {
+      return j.verified === true ? "已完成并核实" : "已完成但未核实";
+    }
+    if (state === "verifying") {
+      const why = Array.isArray(j.verifyReasons) && j.verifyReasons.length
+        ? `（${j.verifyReasons.join("；")}）`
+        : "";
+      return `核对结果中${why}`;
+    }
+    if (state === "submitted") return "已提交";
+    if (state === "scheduled") return "等候中";
+    if (state === "running") return "运行中";
+    if (state === "failed") return "失败";
+    if (state === "cancelled") return "已取消";
+    if (state === "rejected") return "被拒绝";
+    return "状态不明";
+  }
+
   function statusClass(status) {
     if (status === "queued" || status === "running") return "live";
     if (status === "succeeded") return "ok";
     if (status === "failed" || status === "rejected") return "bad";
+    return "dim";
+  }
+
+  /** 未核实的结果不能染成成功色。 */
+  function taskClass(j) {
+    const state = mosState(j);
+    if (!state) return statusClass(j && j.status);
+    if (state === "succeeded") return j.verified === true ? "ok" : "live";
+    if (state === "verifying" || state === "submitted") return "live";
+    if (state === "scheduled" || state === "running") return "live";
+    if (state === "failed" || state === "rejected") return "bad";
     return "dim";
   }
 
@@ -801,10 +838,12 @@ export function bootCockpit(): void {
     for (const j of jobs) {
       if (String(j.id || "").startsWith("gui_") || j.ui?.kind) stats.gui += 1;
       else stats.batch += 1;
-      if (j.status === "running") stats.running += 1;
-      else if (j.status === "queued") stats.queued += 1;
-      else if (j.status === "succeeded") stats.succeeded += 1;
-      else if (j.status === "failed" || j.status === "rejected") stats.failed += 1;
+      const state = mosState(j) || j.status;
+      if (state === "running") stats.running += 1;
+      else if (state === "queued" || state === "scheduled" || state === "submitted") stats.queued += 1;
+      else if (state === "succeeded") stats.succeeded += 1;
+      else if (state === "failed" || state === "rejected") stats.failed += 1;
+      else if (state === "verifying") stats.other += 1;
       else stats.other += 1;
     }
     return stats;
@@ -813,9 +852,13 @@ export function bootCockpit(): void {
   function matchesTaskFilter(j) {
     const id = String(j.id || "");
     const isGui = id.startsWith("gui_") || Boolean(j.ui?.kind);
-    if (taskFilter === "live") return j.status === "running" || j.status === "queued";
-    if (taskFilter === "succeeded") return j.status === "succeeded";
-    if (taskFilter === "failed") return j.status === "failed" || j.status === "rejected";
+    const state = mosState(j) || j.status;
+    if (taskFilter === "live") {
+      return state === "running" || state === "queued" || state === "scheduled"
+        || state === "submitted" || state === "verifying";
+    }
+    if (taskFilter === "succeeded") return state === "succeeded" && j.verified === true;
+    if (taskFilter === "failed") return state === "failed" || state === "rejected";
     if (taskFilter === "gui") return isGui;
     if (taskFilter === "batch") return !isGui;
     return true;
@@ -826,7 +869,7 @@ export function bootCockpit(): void {
     return allTasks.filter((j) => {
       if (!matchesTaskFilter(j)) return false;
       if (!q) return true;
-      const hay = `${j.id || ""} ${j.program || ""} ${j.status || ""}`.toLowerCase();
+      const hay = `${j.id || ""} ${j.program || ""} ${j.status || ""} ${mosState(j)}`.toLowerCase();
       return hay.includes(q);
     });
   }
@@ -921,7 +964,7 @@ export function bootCockpit(): void {
               <strong>${escapeHtml(name)}</strong>
               <span class="kind-tag">${kind}</span>
             </div>
-            <span class="status-pill ${statusClass(j.status)}">${phrase(j.status)}</span>
+            <span class="status-pill ${taskClass(j)}">${taskPhrase(j)}</span>
             ${cargoHtml}
           </div>
           <div class="id">${escapeHtml(j.id || "")}</div>
@@ -1132,7 +1175,7 @@ export function bootCockpit(): void {
       detailTextRow("编号", d.id),
       detailTextRow("程序", d.program),
       detailTextRow("清单", d.programPath),
-      detailRow("运行状态", `<span class="status-pill ${statusClass(d.status)}">${phrase(d.status)}</span>`),
+      detailRow("运行状态", `<span class="status-pill ${taskClass(d)}">${taskPhrase(d)}</span>`),
       detailTextRow("类型", isGui ? "本机 GUI" : (d.source === "stardust" ? "分布式任务" : "任务记录")),
       detailTextRow("界面", ui.kind),
       detailTextRow("显示面", ui.display),
