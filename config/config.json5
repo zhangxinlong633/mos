@@ -44,7 +44,7 @@
     http_fetch_enabled: true,
     http_allow_hosts: "baidu.com,www.baidu.com,www.apple.com,youku.com,www.youku.com",
     http_fetch_max_bytes: 65536,
-    shell_enabled: false,
+    shell_enabled: true,
     commands: [
       {
         name: "record_status",

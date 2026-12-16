@@ -66,6 +66,28 @@ export type WorkbenchContext = {
 
 const MAX_FILE_BYTES = 200_000;
 const MAX_FILES = 8;
+/** 列仓库文件的上限，避免在大仓库里失控。 */
+const MAX_LISTED_FILES = 20_000;
+const LIST_SKIP = /(^|\/)(node_modules|\.git|\.next|var|\.neo|dist|build)\//;
+
+/**
+ * 列出仓库里的相对路径，供验证环节找配套测试。
+ * 只读文件名，不读内容；跳过依赖与产物目录。
+ */
+async function listRepoFiles(root: string): Promise<string[]> {
+  const out: string[] = [];
+  try {
+    const glob = new Bun.Glob("**/*.{py,ts,tsx,mts,cts,js,jsx,mjs}");
+    for await (const rel of glob.scan({ cwd: root, onlyFiles: true, dot: false })) {
+      if (LIST_SKIP.test(rel)) continue;
+      out.push(rel);
+      if (out.length >= MAX_LISTED_FILES) break;
+    }
+  } catch {
+    // 列不出来就退化成只看本次改动
+  }
+  return out;
+}
 
 function readBody<T>(req: Request): Promise<T> {
   return req.json() as Promise<T>;
@@ -469,14 +491,8 @@ async function runCode(ctx: WorkbenchContext, input: {
 
   for (let round = 1; round <= MAX_DEV_ROUNDS; round += 1) {
     const changed = parsed.edits.map((e) => e.path);
-    const cmd = buildVerifyCommand(changed);
-    if (!cmd) {
-      verify = { ok: null, output: "", label: "" };
-      rounds.push({ round, ok: true });
-      decision = decideNextStep({ round, verifyOk: null, error: "", changedFiles: changed });
-      break;
-    }
-    // 验证要读文件，所以先写进去；每轮都补齐尚未留档的原内容。
+    // 先把改动落盘，再决定怎么验证：模型这一轮可能刚新建了配套测试文件，
+    // 只有写完才看得到它。
     for (const rel of changed) {
       if (!originals.has(rel)) {
         const captured = await captureOriginals(ctx.root, [rel]);
@@ -484,6 +500,15 @@ async function runCode(ctx: WorkbenchContext, input: {
       }
     }
     await applyEdits(ctx.root, parsed.edits);
+
+    const existing = await listRepoFiles(ctx.root);
+    const cmd = buildVerifyCommand(changed, { existing });
+    if (!cmd) {
+      verify = { ok: null, output: "", label: "" };
+      rounds.push({ round, ok: true });
+      decision = decideNextStep({ round, verifyOk: null, error: "", changedFiles: changed });
+      break;
+    }
     const result = await runVerify(ctx.root, cmd);
     verify = { ok: result.ok, output: extractErrorExcerpt(result.output), label: result.label };
     rounds.push({ round, ok: result.ok, verify: result.label });

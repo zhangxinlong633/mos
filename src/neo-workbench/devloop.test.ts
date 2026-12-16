@@ -37,6 +37,48 @@ describe("buildVerifyCommand", () => {
   });
 });
 
+describe("有配套测试时跑真测试而不是只查语法", () => {
+  test("Python 源码旁有 test_x.py 就跑它", () => {
+    const cmd = buildVerifyCommand(["var/work/a/fizz.py"], {
+      existing: ["var/work/a/fizz.py", "var/work/a/test_fizz.py"],
+    });
+    expect(cmd!.argv).toEqual(["python3", "var/work/a/test_fizz.py"]);
+    expect(cmd!.label).toContain("测试");
+  });
+
+  test("Python 也认 x_test.py 命名", () => {
+    const cmd = buildVerifyCommand(["calc.py"], { existing: ["calc.py", "calc_test.py"] });
+    expect(cmd!.argv).toEqual(["python3", "calc_test.py"]);
+  });
+
+  test("TypeScript 源码旁有同名 .test.ts 就跑 bun test", () => {
+    const cmd = buildVerifyCommand(["src/place.ts"], {
+      existing: ["src/place.ts", "src/place.test.ts"],
+    });
+    expect(cmd!.argv).toEqual(["bun", "test", "src/place.test.ts"]);
+  });
+
+  test("没有配套测试时退回语法检查", () => {
+    const cmd = buildVerifyCommand(["src/place.ts"], { existing: ["src/place.ts"] });
+    expect(cmd!.argv).toContain("build");
+  });
+
+  test("本次改动里就含测试文件时，跑改动的测试", () => {
+    const cmd = buildVerifyCommand(["a.py", "test_a.py"], {
+      existing: ["a.py", "test_a.py"],
+    });
+    expect(cmd!.argv).toEqual(["python3", "test_a.py"]);
+  });
+
+  test("测试文件优先于语法检查，即使同时改了源码", () => {
+    const cmd = buildVerifyCommand(["lib.py", "test_lib.py"], {
+      existing: ["lib.py", "test_lib.py"],
+    });
+    expect(cmd!.label).toContain("测试");
+    expect(cmd!.argv).not.toContain("py_compile");
+  });
+});
+
 describe("decideNextStep", () => {
   test("验证通过就结束", () => {
     const step = decideNextStep({ round: 1, verifyOk: true, error: "", changedFiles: ["a.ts"] });

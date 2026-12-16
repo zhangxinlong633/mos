@@ -406,7 +406,13 @@ async function runSubmit(): Promise<void> {
     return;
   }
 
-  const s3Base = env.S3DFS_API_URL?.replace(/\/$/, "")
+  // 任务可能被派到集群里任意一台，所以任务环境里的 S3 地址必须是
+  // 各节点都能访问的集群地址，不能写 127.0.0.1。
+  // 优先用 MOS_TASK_S3_BASE（在 system.local.env 里按集群配），
+  // 没有时才退回本机地址（单机部署够用）。
+  const taskS3Base = env.MOS_TASK_S3_BASE?.trim().replace(/\/$/, "");
+  const s3Base = taskS3Base
+    || env.S3DFS_API_URL?.replace(/\/$/, "")
     || `${env.S3DFS_API_SCHEME ?? "http"}://${env.S3DFS_API_HOST ?? "127.0.0.1"}:${env.S3DFS_API_PORT ?? "9000"}`;
   const jobEnv = (inputs.length || files.length)
     ? remoteFileEnv({
