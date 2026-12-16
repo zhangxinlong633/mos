@@ -1,0 +1,23 @@
+[Unit]
+Description=Mos 记录库（dleveldb）
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=bruce
+Group=bruce
+WorkingDirectory=/home/bruce/matrix-os
+Environment=PATH=/usr/local/bin:/usr/bin:/bin
+# 变量映射交给包装脚本：systemd 的 Environment 不做 shell 展开，
+# 直接写死 DLEVELDB_* 会丢掉 MOS_PEERS 等映射，集群会退化成单机。
+ExecStart=/bin/sh /home/bruce/matrix-os/scripts/mos-record-serve.sh
+Restart=always
+RestartSec=3
+# systemctl stop 发 SIGTERM，进程以 143 退出属于正常停止，别记成 failed。
+SuccessExitStatus=143
+StandardOutput=append:/home/bruce/matrix-os/var/log/mos-record.log
+StandardError=append:/home/bruce/matrix-os/var/log/mos-record.log
+
+[Install]
+WantedBy=multi-user.target

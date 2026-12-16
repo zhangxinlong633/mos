@@ -1,0 +1,27 @@
+[Unit]
+Description=Mos API 网关（Bun）
+After=network-online.target mos-record.service
+Wants=network-online.target mos-record.service
+
+[Service]
+Type=simple
+User=bruce
+Group=bruce
+WorkingDirectory=/home/bruce/matrix-os
+Environment=PATH=/usr/local/bin:/usr/bin:/bin
+EnvironmentFile=/home/bruce/matrix-os/config/system.env
+EnvironmentFile=-/home/bruce/matrix-os/config/system.local.env
+Environment=MOS_ROOT=/home/bruce/matrix-os
+Environment=CLIENT_PORT=9780
+Environment=WEB_PORT=3000
+Environment=GATEWAY_ORIGIN=http://127.0.0.1:9780
+Environment=NODE_TLS_REJECT_UNAUTHORIZED=0
+ExecStart=/usr/local/bin/bun apps/gateway/src/main.ts
+Restart=always
+RestartSec=3
+SuccessExitStatus=143
+StandardOutput=append:/home/bruce/matrix-os/var/log/mos-gateway.log
+StandardError=append:/home/bruce/matrix-os/var/log/mos-gateway.log
+
+[Install]
+WantedBy=multi-user.target
