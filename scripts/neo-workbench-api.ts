@@ -41,6 +41,7 @@ import {
 } from "../src/neo-workbench/session.ts";
 import { findCommand, SLASH_COMMANDS, type ParsedSlash } from "../src/neo-workbench/commands.ts";
 import { modelReady, pickModelConfig, redactModel, type ModelConfig } from "../src/neo-workbench/model.ts";
+import { hostArch } from "../src/place.ts";
 import {
   applyEdits,
   buildCodeMessages,
@@ -122,7 +123,7 @@ async function touchLocalIdentity(ctx: WorkbenchContext): Promise<void> {
     const identity = buildNodeIdentity({
       nodeId: "local",
       os: process.platform === "darwin" ? "darwin" : process.platform === "win32" ? "windows" : process.platform,
-      arch: process.arch,
+      arch: hostArch(),
       hostname: os.hostname(),
       capabilities: {
         wasm: ctx.env.WASM === "1",

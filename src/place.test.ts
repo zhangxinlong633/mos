@@ -1,7 +1,13 @@
 import { describe, expect, test } from "bun:test";
-import { explain, fits, type Node, type Program } from "./place.ts";
+import { explain, fits, hostArch, type Node, type Program } from "./place.ts";
 
 const base: Node = { id: "local", os: "darwin", arch: "arm64", wasm: false, gui: { local: true, vnc: false, rdp: false, webrtc: false } };
+
+test("宿主 CPU 使用程序清单的架构名", () => {
+  expect(hostArch("x64")).toBe("amd64");
+  expect(hostArch("ia32")).toBe("386");
+  expect(hostArch("arm64")).toBe("arm64");
+});
 
 describe("gui 领取", () => {
   test("要 desktop 时节点无 gui 能力则不合", () => {

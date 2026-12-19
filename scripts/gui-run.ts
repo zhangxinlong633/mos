@@ -2,7 +2,7 @@
 import { spawnSync } from "node:child_process";
 import { detectGuiCapability } from "../src/gui/capability.ts";
 import { getRecord, openClient, s3dfsHealth } from "../src/client.ts";
-import { explain, fits, hostOs, type Program } from "../src/place.ts";
+import { explain, fits, hostArch, hostOs, type Program } from "../src/place.ts";
 import { s3dfsReadyMessage } from "../src/ready.ts";
 
 const root = import.meta.dir + "/..";
@@ -26,7 +26,7 @@ const demos = [
 const node = {
   id: "local",
   os: hostOs(),
-  arch: process.arch,
+  arch: hostArch(),
   wasm: false,
   gui: detectGuiCapability(),
 };

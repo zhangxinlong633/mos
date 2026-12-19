@@ -40,6 +40,13 @@ export function hostOs(platform = process.platform): string {
   return platform;
 }
 
+/** 程序清单沿用常见发行包架构名；Node 的 x64/ia32 在这里归一。 */
+export function hostArch(arch = process.arch): string {
+  if (arch === "x64") return "amd64";
+  if (arch === "ia32") return "386";
+  return arch;
+}
+
 export function wantWasm(program: Program): boolean {
   return program.runtime === "wasm";
 }

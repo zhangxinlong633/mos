@@ -103,7 +103,9 @@ wait_http "http://127.0.0.1:$RECORD_PORT/_dleveldb/chord/ping" || fail
 wait_http "http://127.0.0.1:$S3DFS_API_PORT/_s3dfs/health" || fail
 
 S3DFS_API_URL="http://127.0.0.1:$S3DFS_API_PORT"
-QUEUE_PEERS="$STARDUST_WORKER_ID=http://127.0.0.1:$STARDUST_QUEUE_PORT"
+LOCAL_QUEUE_PEER="$STARDUST_WORKER_ID=${MOS_QUEUE_ADVERTISE:-http://127.0.0.1:$STARDUST_QUEUE_PORT}"
+QUEUE_PEERS="$LOCAL_QUEUE_PEER${MOS_QUEUE_PEERS:+,$MOS_QUEUE_PEERS}"
+MOS_WORKER_LABELS="$(WASM="${WASM:-0}" bun "$ROOT/scripts/worker-labels.ts")"
 # 队列只在 worker 进程里。api 用另一个节点名，把任务推到这台 worker。
 (
   export S3DFS_API_URL="$S3DFS_API_URL"
@@ -113,8 +115,9 @@ QUEUE_PEERS="$STARDUST_WORKER_ID=http://127.0.0.1:$STARDUST_QUEUE_PORT"
   export STARDUST_WORKER_ID="$STARDUST_WORKER_ID"
   export STARDUST_QUEUE_PEERS="$QUEUE_PEERS"
   export STARDUST_QUEUE_LISTEN=1
-  export STARDUST_QUEUE_HOST=127.0.0.1
+  export STARDUST_QUEUE_HOST="${STARDUST_QUEUE_HOST:-127.0.0.1}"
   export STARDUST_QUEUE_PORT="$STARDUST_QUEUE_PORT"
+  export STARDUST_LABELS="${STARDUST_LABELS:+$STARDUST_LABELS,}$MOS_WORKER_LABELS"
   spawn "$ROOT/deps/stardust" "$ROOT/var/log/stardust-worker.log" bun apps/worker/src/main.ts
 ) >"$ROOT/var/run/stardust-worker.pid"
 i=0

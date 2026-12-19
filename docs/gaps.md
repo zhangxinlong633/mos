@@ -22,10 +22,10 @@
 | 任务单 | `src/operate.ts` 已提交到 stardust，并带上 `mos`。日志和结果在 s3dfs | 本机 `var/jobs.json` 不再是任务单 |
 | 任务状态 | 统一状态机在 `src/task-state.ts`：stardust 的成功先落 `verifying`，结果与业务文件核实后才 `succeeded` | 记录字段见 [提交合同](contract.md) |
 | 记录 | 提交时写入 `task/<id>`，含 `state`/`verified`/`inputs`/`outputs` | 授权仍只有本机令牌，没有单独的授权记录 |
-| 统一节点身份 | `node/<id>` 写入系统、CPU、能力、指纹与心跳（`src/node-identity.ts`） | 跨节点注册与失效检测仍未自动 |
+| 调度身份 | worker 心跳带 Mos 能力标签；Mos 从 stardust 的在线工人判断并给任务加标签 | DLEVELDB 里的完整节点清单仍由管理入口写入，不等同调度注册表 |
 | 统一审计 | 管理动作写 `audit/<时间戳>-<序号>`；`/api/audit` 与 `mos-diag audit` 可看 | 没有独立的审计存储与保留策略 |
 | 文件交接 | `file` 把整份文件写入 s3dfs 的 `mos`。拉起路径仍不挂 FUSE | s3dfs 的 FUSE 可以把桶挂成目录 |
-| 第二台机器 | `MOS_NODES` 里的工人可以匹配并领取。真正的进程仍要在那台机器上运行 | stardust 的工人用心跳和租约领取 |
+| 第二台机器 | 对得上的在线工人按标签领取，不对的系统不能领取 | 两端队列地址、共享存储和网络仍要配置，仓库尚无自动组网 |
 | 改完再跑 | 没有更新参数后重提 | stardust 已有取消和重提 |
 | 哪台更快 | 不记录耗时，不据此挑选节点 | 任务记录已有 `durationMs`，但派发还没用它 |
 

@@ -1,5 +1,5 @@
 import { forkProgram } from "./fork.ts";
-import { hostOs, wantWasm, type Node, type Program } from "./place.ts";
+import { hostArch, hostOs, wantWasm, type Node, type Program } from "./place.ts";
 
 const root = import.meta.dir + "/..";
 const programPath = process.argv[2] ?? `${root}/programs/echo.json`;
@@ -7,7 +7,7 @@ const program = (await Bun.file(programPath).json()) as Program;
 const nodes: Node[] = [{
   id: "local",
   os: hostOs(),
-  arch: process.arch,
+  arch: hostArch(),
   wasm: process.env.WASM === "1",
 }];
 const needOs = program.os ?? "linux";

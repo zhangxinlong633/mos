@@ -2,6 +2,7 @@
 import { loadSystemEnv, mosNamespace } from "./namespace.ts";
 import { isS3dfsHealthy } from "./ready.ts";
 import { s3Credentials, signS3Request } from "./s3-sign.ts";
+import type { WorkerHeartbeat } from "./task-placement.ts";
 
 export type SystemEnv = Record<string, string>;
 
@@ -169,6 +170,7 @@ export async function submitTask(env: SystemEnv, namespace: string, input: {
   shell?: string;
   command?: string[];
   env?: Record<string, string>;
+  label?: string;
 }): Promise<{ job?: { id?: string; logKey?: string; resultKey?: string; status?: string }; created?: boolean }> {
   const res = await fetch(`${serviceOrigin(env, "stardust")}/v1/jobs`, {
     method: "POST",
@@ -178,6 +180,15 @@ export async function submitTask(env: SystemEnv, namespace: string, input: {
   const text = await res.text();
   if (!res.ok) throw new Error(text || `任务没有提交到 ${namespace}`);
   return JSON.parse(text) as { job?: { id?: string; logKey?: string; resultKey?: string; status?: string }; created?: boolean };
+}
+
+/** 读取工人心跳。是否匹配由 Mos 能力标签判断，原始状态仍留在 stardust。 */
+export async function listWorkers(env: SystemEnv): Promise<WorkerHeartbeat[]> {
+  const res = await fetch(`${serviceOrigin(env, "stardust")}/v1/workers`, { headers: auth(env) });
+  const text = await res.text();
+  if (!res.ok) throw new Error(text || "工人没有列出来");
+  const body = JSON.parse(text) as { workers?: WorkerHeartbeat[] };
+  return Array.isArray(body.workers) ? body.workers : [];
 }
 
 export async function waitTask(env: SystemEnv, id: string, attempts = 40): Promise<{ status: string }> {

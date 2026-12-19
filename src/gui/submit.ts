@@ -4,7 +4,7 @@ import path from "node:path";
 import { putRecord, type SystemEnv } from "../client.ts";
 import { businessIdempotencyKey } from "../idempotency.ts";
 import { buildNodeIdentity, nodeIdentityKey } from "../node-identity.ts";
-import { guiTransportOf, hostOs, type Program } from "../place.ts";
+import { guiTransportOf, hostArch, hostOs, type Program } from "../place.ts";
 import { buildTaskRecord, type FileRef, type TaskRecord } from "../task-record.ts";
 import { detectGuiCapability } from "./capability.ts";
 import { runCommandWithGui } from "./session.ts";
@@ -130,7 +130,7 @@ export async function submitGuiLocal(input: {
     JSON.stringify(buildNodeIdentity({
       nodeId: "local",
       os: hostOs(),
-      arch: process.arch,
+      arch: hostArch(),
       hostname: os.hostname(),
       capabilities: { wasm: input.env.WASM === "1", gui: detectGuiCapability() },
     })),

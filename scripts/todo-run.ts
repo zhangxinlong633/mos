@@ -83,9 +83,6 @@ check(
   record.slice(0, 160),
 );
 
-const assigned = runOperate('{"op":"submit","program":"programs/linux-only.json"}', { MOS_NODES: "peer=linux/amd64" });
-check("第二台登记后由对得上的机器领取", assigned.includes("交给 peer") && assigned.includes("不会在这里跑"));
-
 const inKey = `todo-in-${stamp}.txt`;
 const outKey = `todo-out-${stamp}.txt`;
 const idem = `todo-copy-${stamp}`;

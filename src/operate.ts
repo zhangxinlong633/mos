@@ -7,6 +7,7 @@ import {
   getFile,
   getRecord,
   getTask,
+  listWorkers,
   listTasks,
   openClient,
   putFile,
@@ -23,12 +24,13 @@ import { s3Credentials } from "./s3-sign.ts";
 import { buildNodeIdentity, nodeIdentityKey } from "./node-identity.ts";
 import {
   explain,
+  hostArch,
   hostOs,
-  select,
   wantGui,
   type Node,
   type Program,
 } from "./place.ts";
+import { nodeFromWorker, taskLabel } from "./task-placement.ts";
 import { s3dfsReadyMessage } from "./ready.ts";
 import {
   buildTaskRecord,
@@ -72,11 +74,11 @@ type Request = {
 const raw = ((await readStdin()).trim() || process.env.NEO_TOOL_ARGS || "").trim();
 const req = (raw ? JSON.parse(raw) : {}) as Request;
 
-function knownNodes(): Node[] {
+async function knownNodes(): Promise<Node[]> {
   const local: Node = {
     id: "local",
     os: hostOs(),
-    arch: process.arch,
+    arch: hostArch(),
     wasm: env.WASM === "1",
     gui: detectGuiCapability(),
   };
@@ -87,7 +89,21 @@ function knownNodes(): Node[] {
     const [os, arch] = spec.split("/");
     return { id, os: os || "linux", arch: arch || "any", wasm: false };
   });
-  return [local, ...extra];
+  let live: Node[] = [];
+  let registryReady = false;
+  try {
+    const workers = await listWorkers(env);
+    registryReady = workers.some((worker) => (worker.labels ?? []).some((label) => label.startsWith("mos.node.")));
+    live = workers.map(nodeFromWorker).filter((node): node is Node => Boolean(node));
+  } catch {
+    // 旧部署没有工人列表或 stardust 暂不可达时，仍按显式配置判断。
+  }
+  if (registryReady) return live;
+  const nodes: Node[] = [];
+  for (const node of [local, ...extra]) {
+    if (!nodes.some((item) => item.id === node.id)) nodes.push(node);
+  }
+  return nodes;
 }
 
 async function requireStorage(): Promise<void> {
@@ -130,7 +146,7 @@ async function publishLocalIdentity(): Promise<void> {
   const identity = buildNodeIdentity({
     nodeId: "local",
     os: hostOs(),
-    arch: process.arch,
+    arch: hostArch(),
     hostname: os.hostname(),
     capabilities: { wasm: env.WASM === "1", gui },
   });
@@ -331,7 +347,7 @@ async function runSubmit(): Promise<void> {
   if (!req.program) throw new Error("submit 需要 program，指向一份程序清单。");
   const program = (await Bun.file(path.resolve(root, req.program)).json()) as Program;
   if (!program.command?.length) throw new Error("这份清单没有 command，当前入口只把命令交给分布式任务处理。");
-  const nodes = knownNodes();
+  const nodes = await knownNodes();
   const refused = explain(program, nodes);
   if (refused) {
     await writeAudit({
@@ -343,7 +359,6 @@ async function runSubmit(): Promise<void> {
     });
     throw new Error(refused);
   }
-  const chosen = select(program, nodes);
   const inputs = parseRefs(req.inputs, "inputs");
   const files = parseRefs(req.files, "files");
   // 只有真的要读写业务文件时才要求分布式FS 健康。
@@ -358,28 +373,6 @@ async function runSubmit(): Promise<void> {
     files,
   });
   await publishLocalIdentity();
-
-  if (chosen && chosen.id !== "local") {
-    const placeholderId = `waiting-${program.name}`;
-    await putRecord(env, namespace, `task/${placeholderId}`, JSON.stringify(buildTaskRecord({
-      id: placeholderId,
-      program: program.name,
-      namespace,
-      node: chosen.id,
-      waiting: true,
-      inputs,
-      files,
-      outputs: jobOutputKeys(namespace, placeholderId),
-    })));
-    await writeAudit({
-      action: "task.submit",
-      target: `task/${placeholderId}`,
-      ok: true,
-      detail: { program: program.name, node: chosen.id, delegated: true },
-    });
-    console.log(`${program.name} 交给 ${chosen.id}（${chosen.os}/${chosen.arch}）领取。本机不对齐，不会在这里跑。`);
-    return;
-  }
 
   if (wantGui(program)) {
     // GUI 不进 stardust seatbelt：在 Mos 本机起私有屏/本机会话。
@@ -428,6 +421,7 @@ async function runSubmit(): Promise<void> {
     idempotencyKey,
     command: program.command,
     env: jobEnv,
+    label: taskLabel(program),
   });
   const jobId = submitted.job?.id ?? program.name;
   const outputs = {
@@ -445,7 +439,6 @@ async function runSubmit(): Promise<void> {
     id: jobId,
     program: program.name,
     namespace,
-    node: "local",
     inputs,
     files,
     outputs,
