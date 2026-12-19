@@ -26,6 +26,7 @@ import type { NodeIdentity } from "../src/node-identity.ts";
 import { cargoLine, taskStateLine } from "../src/status-view.ts";
 import { inferState, isVerified, type FileRef, type TaskRecord } from "../src/task-record.ts";
 import { foldStardustStatus, type MosTaskState } from "../src/task-state.ts";
+import { gatewayAllowed } from "../src/gateway-auth.ts";
 
 const root = path.resolve(process.env.MOS_ROOT ?? path.join(import.meta.dir, ".."));
 const port = Number(process.env.CLIENT_PORT ?? "9780");
@@ -40,6 +41,7 @@ const neoConfig = process.env.MOS_NEO_CONFIG?.trim()
     : path.join(root, "config/config.json5");
 const recentUploads: { bucket: string; key: string; bytes: number; at: string; mime?: string; name?: string }[] = [];
 const gatewayStartedAt = Date.now();
+const gatewayToken = process.env.MOS_GATEWAY_TOKEN?.trim() ?? "";
 
 function json(data: unknown, status = 200): Response {
   return new Response(JSON.stringify(data), {
@@ -1063,6 +1065,19 @@ const server = Bun.serve({
     }
 
     try {
+      if (!gatewayAllowed({
+        method: req.method,
+        pathname: url.pathname,
+        authorization: req.headers.get("authorization"),
+        token: gatewayToken,
+      })) {
+        return json({ error: "需要令牌" }, 401);
+      }
+
+      if (req.method === "GET" && url.pathname === "/health") {
+        return json({ ok: true, service: "mos-gateway" });
+      }
+
       const workbench = await handleWorkbench(req, url, {
         root,
         env,
@@ -1346,3 +1361,5 @@ for (const ip of lans) {
   console.log(`局域网控制台 http://${ip}:${webPort}/console`);
 }
 console.log(`命名空间 ${namespace}`);
+if (gatewayToken) console.log("网关令牌已开启。探活 GET /health 与 GET /api/status 仍开放");
+else console.log("未设置 MOS_GATEWAY_TOKEN，网关不校验。生产要填上");
