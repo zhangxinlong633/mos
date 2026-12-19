@@ -3,6 +3,7 @@ import { loadSystemEnv, mosNamespace } from "./namespace.ts";
 import { isS3dfsHealthy } from "./ready.ts";
 import { s3Credentials, signS3Request } from "./s3-sign.ts";
 import type { WorkerHeartbeat } from "./task-placement.ts";
+import { objectUrl } from "./work-files.ts";
 
 export type SystemEnv = Record<string, string>;
 
@@ -130,7 +131,7 @@ function s3SignedHeaders(
 }
 
 export async function putFile(env: SystemEnv, namespace: string, bucket: string, key: string, body: Uint8Array | string): Promise<void> {
-  const url = new URL(`${serviceOrigin(env, "s3dfs")}/${bucket}/${key.split("/").map(encodeURIComponent).join("/")}`);
+  const url = new URL(objectUrl(serviceOrigin(env, "s3dfs"), { bucket, key }));
   const res = await fetch(url, {
     method: "PUT",
     headers: s3SignedHeaders(env, "PUT", url, namespace, body),
@@ -140,7 +141,7 @@ export async function putFile(env: SystemEnv, namespace: string, bucket: string,
 }
 
 export async function getFile(env: SystemEnv, namespace: string, bucket: string, key: string): Promise<string | null> {
-  const url = new URL(`${serviceOrigin(env, "s3dfs")}/${bucket}/${key.split("/").map(encodeURIComponent).join("/")}`);
+  const url = new URL(objectUrl(serviceOrigin(env, "s3dfs"), { bucket, key }));
   const res = await fetch(url, {
     headers: s3SignedHeaders(env, "GET", url, namespace),
   });
@@ -155,7 +156,7 @@ export async function getFileBytes(
   bucket: string,
   key: string,
 ): Promise<{ bytes: Uint8Array; contentType: string } | null> {
-  const url = new URL(`${serviceOrigin(env, "s3dfs")}/${bucket}/${key.split("/").map(encodeURIComponent).join("/")}`);
+  const url = new URL(objectUrl(serviceOrigin(env, "s3dfs"), { bucket, key }));
   const res = await fetch(url, {
     headers: s3SignedHeaders(env, "GET", url, namespace),
   });

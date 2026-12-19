@@ -6,6 +6,18 @@ describe("objectUrl", () => {
     expect(objectUrl("http://127.0.0.1:9000", { bucket: "files", key: "a.txt" }))
       .toBe("http://127.0.0.1:9000/files/a.txt");
   });
+
+  test("逐段编码键，但保留目录分隔符", () => {
+    expect(objectUrl("http://127.0.0.1:9000", { bucket: "files", key: "a/空格?#.txt" }))
+      .toBe("http://127.0.0.1:9000/files/a/%E7%A9%BA%E6%A0%BC%3F%23.txt");
+  });
+
+  test("点路径段是对象键的一部分，不能被 URL 归一化", () => {
+    expect(objectUrl("http://127.0.0.1:9000", { bucket: "files", key: "a/../版本" }))
+      .toBe("http://127.0.0.1:9000/files/a/%2E%2E/%E7%89%88%E6%9C%AC");
+    expect(objectUrl("http://127.0.0.1:9000", { bucket: "files", key: "./a" }))
+      .toBe("http://127.0.0.1:9000/files/%2E/a");
+  });
 });
 
 describe("remoteFileEnv", () => {

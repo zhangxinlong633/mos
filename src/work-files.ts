@@ -1,10 +1,17 @@
 import type { FileRef } from "./task-record.ts";
 import { presignS3Url, type S3Credentials } from "./s3-sign.ts";
 
+function encodePathSegment(value: string): string {
+  const encoded = encodeURIComponent(value);
+  if (encoded === ".") return "%2E";
+  if (encoded === "..") return "%2E%2E";
+  return encoded;
+}
+
 export function objectUrl(apiBase: string, ref: FileRef): string {
   const base = apiBase.replace(/\/$/, "");
-  const key = ref.key.split("/").map(encodeURIComponent).join("/");
-  return `${base}/${encodeURIComponent(ref.bucket)}/${key}`;
+  const key = ref.key.split("/").map(encodePathSegment).join("/");
+  return `${base}/${encodePathSegment(ref.bucket)}/${key}`;
 }
 
 function fileUrl(

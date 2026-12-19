@@ -56,7 +56,10 @@ export function wantGui(program: Program): boolean {
 }
 
 export function needOf(program: Program): { os: string; arch: string } {
-  return { os: program.os ?? "linux", arch: program.arch ?? "any" };
+  return {
+    os: program.os?.trim() || "linux",
+    arch: program.arch?.trim() || "any",
+  };
 }
 
 export function guiTransportOf(program: Program): UiTransport {
