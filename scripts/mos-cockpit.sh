@@ -2,6 +2,14 @@
 # 同时起 Bun 网关（API :9780）与 Next 控制台（:3000）
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 cd "$ROOT" || exit 1
+set -a
+# shellcheck disable=SC1091
+. "$ROOT/config/system.env"
+if [ -f "$ROOT/config/system.local.env" ]; then
+  # shellcheck disable=SC1091
+  . "$ROOT/config/system.local.env"
+fi
+set +a
 
 if ! command -v bun >/dev/null 2>&1; then
   echo "需要 bun" >&2

@@ -41,7 +41,7 @@ const neoConfig = process.env.MOS_NEO_CONFIG?.trim()
     : path.join(root, "config/config.json5");
 const recentUploads: { bucket: string; key: string; bytes: number; at: string; mime?: string; name?: string }[] = [];
 const gatewayStartedAt = Date.now();
-const gatewayToken = process.env.MOS_GATEWAY_TOKEN?.trim() ?? "";
+const gatewayToken = env.MOS_GATEWAY_TOKEN?.trim() ?? "";
 
 function json(data: unknown, status = 200): Response {
   return new Response(JSON.stringify(data), {

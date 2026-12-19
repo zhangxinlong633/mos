@@ -3,6 +3,14 @@ set -e
 NODE="${1:?node id e.g. node2}"
 ROOT=/home/bruce/matrix-os
 export PATH=/usr/local/bin:$PATH
+set -a
+# shellcheck disable=SC1091
+. "$ROOT/config/system.env"
+if [ -f "$ROOT/config/system.local.env" ]; then
+  # shellcheck disable=SC1091
+  . "$ROOT/config/system.local.env"
+fi
+set +a
 
 pkill -f "$ROOT/deps/dleveldb/packages/dleveldb/src/cli" 2>/dev/null || true
 pkill -f "$ROOT/apps/gateway/src/main.ts" 2>/dev/null || true
@@ -67,21 +75,21 @@ http {
     location /api/ {
       proxy_pass http://127.0.0.1:9780/api/;
       proxy_http_version 1.1;
-      proxy_set_header Host $host;
+      proxy_set_header Host $http_host;
       proxy_set_header X-Forwarded-Proto https;
       proxy_read_timeout 300s;
     }
     location /proxy/ {
       proxy_pass http://127.0.0.1:9780/proxy/;
       proxy_http_version 1.1;
-      proxy_set_header Host $host;
+      proxy_set_header Host $http_host;
       proxy_set_header X-Forwarded-Proto https;
       proxy_read_timeout 300s;
     }
     location / {
       proxy_pass http://127.0.0.1:3000/;
       proxy_http_version 1.1;
-      proxy_set_header Host $host;
+      proxy_set_header Host $http_host;
       proxy_set_header Upgrade $http_upgrade;
       proxy_set_header Connection $connection_upgrade;
       proxy_set_header X-Forwarded-Proto https;
