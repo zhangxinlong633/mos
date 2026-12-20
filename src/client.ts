@@ -1,6 +1,7 @@
 // Mos 调用分布式 KVDB、分布式 S3DFS、分布式任务处理。每次都带上命名空间。
 import { loadSystemEnv, mosNamespace } from "./namespace.ts";
 import { isS3dfsHealthy } from "./ready.ts";
+import { mosFetch, mosScheme } from "./tls-fetch.ts";
 import { s3Credentials, signS3Request } from "./s3-sign.ts";
 import type { WorkerHeartbeat } from "./task-placement.ts";
 import { objectUrl } from "./work-files.ts";
@@ -22,26 +23,26 @@ export function serviceOrigin(env: SystemEnv, kind: "record" | "s3dfs" | "stardu
     if (env.RECORD_URL) return env.RECORD_URL.replace(/\/$/, "");
     const host = env.RECORD_HOST ?? "127.0.0.1";
     const port = env.RECORD_PORT ?? "9820";
-    const scheme = env.RECORD_SCHEME ?? "http";
+    const scheme = env.RECORD_SCHEME ?? mosScheme(env);
     return `${scheme}://${host}:${port}`;
   }
   if (kind === "s3dfs") {
     if (env.S3DFS_API_URL) return env.S3DFS_API_URL.replace(/\/$/, "");
     const host = env.S3DFS_API_HOST ?? "127.0.0.1";
     const port = env.S3DFS_API_PORT ?? "9000";
-    const scheme = env.S3DFS_API_SCHEME ?? "http";
+    const scheme = env.S3DFS_API_SCHEME ?? mosScheme(env);
     return `${scheme}://${host}:${port}`;
   }
   if (env.STARDUST_API_URL) return env.STARDUST_API_URL.replace(/\/$/, "");
   const host = env.STARDUST_API_HOST ?? "127.0.0.1";
   const port = env.STARDUST_API_PORT ?? "9740";
-  const scheme = env.STARDUST_API_SCHEME ?? "http";
+  const scheme = env.STARDUST_API_SCHEME ?? mosScheme(env);
   return `${scheme}://${host}:${port}`;
 }
 
 
 export async function putRecord(env: SystemEnv, namespace: string, key: string, body: Uint8Array | string): Promise<void> {
-  const res = await fetch(`${serviceOrigin(env, "record")}/_dleveldb/kv/put`, {
+  const res = await mosFetch(env, `${serviceOrigin(env, "record")}/_dleveldb/kv/put`, {
     method: "POST",
     headers: {
       "x-dleveldb-namespace": namespace,
@@ -54,7 +55,7 @@ export async function putRecord(env: SystemEnv, namespace: string, key: string, 
 }
 
 export async function getRecord(env: SystemEnv, namespace: string, key: string): Promise<string | null> {
-  const res = await fetch(`${serviceOrigin(env, "record")}/_dleveldb/kv/get?key=${encodeURIComponent(key)}`, {
+  const res = await mosFetch(env, `${serviceOrigin(env, "record")}/_dleveldb/kv/get?key=${encodeURIComponent(key)}`, {
     headers: { "x-dleveldb-namespace": namespace },
   });
   if (res.status === 404) return null;
@@ -66,7 +67,7 @@ export type VersionedRecord = { body: string; version: string };
 
 /** 读记录并带上版本号，给 putRecordIf 用。 */
 export async function getRecordVersioned(env: SystemEnv, namespace: string, key: string): Promise<VersionedRecord | null> {
-  const res = await fetch(`${serviceOrigin(env, "record")}/_dleveldb/kv/get?key=${encodeURIComponent(key)}`, {
+  const res = await mosFetch(env, `${serviceOrigin(env, "record")}/_dleveldb/kv/get?key=${encodeURIComponent(key)}`, {
     headers: { "x-dleveldb-namespace": namespace },
   });
   if (res.status === 404) return null;
@@ -87,7 +88,7 @@ export async function putRecordIf(
   body: string,
   expect: string | null,
 ): Promise<boolean> {
-  const res = await fetch(`${serviceOrigin(env, "record")}/_dleveldb/kv/put-if`, {
+  const res = await mosFetch(env, `${serviceOrigin(env, "record")}/_dleveldb/kv/put-if`, {
     method: "POST",
     headers: {
       "x-dleveldb-namespace": namespace,
@@ -103,7 +104,7 @@ export async function putRecordIf(
 }
 
 export async function deleteRecord(env: SystemEnv, namespace: string, key: string): Promise<boolean> {
-  const res = await fetch(`${serviceOrigin(env, "record")}/_dleveldb/kv/delete`, {
+  const res = await mosFetch(env, `${serviceOrigin(env, "record")}/_dleveldb/kv/delete`, {
     method: "POST",
     headers: {
       "content-type": "application/json",
@@ -123,7 +124,7 @@ export async function scanRecordKeys(
   prefix: string,
   maxKeys = 40,
 ): Promise<string[]> {
-  const res = await fetch(`${serviceOrigin(env, "record")}/_dleveldb/kv/scan`, {
+  const res = await mosFetch(env, `${serviceOrigin(env, "record")}/_dleveldb/kv/scan`, {
     method: "POST",
     headers: {
       "content-type": "application/json",
@@ -139,7 +140,7 @@ export async function scanRecordKeys(
 
 export async function s3dfsHealth(env: SystemEnv): Promise<{ ok: boolean; body: unknown }> {
   try {
-    const res = await fetch(`${serviceOrigin(env, "s3dfs")}/_s3dfs/health`, { signal: AbortSignal.timeout(2000) });
+    const res = await mosFetch(env, `${serviceOrigin(env, "s3dfs")}/_s3dfs/health`, { signal: AbortSignal.timeout(2000) });
     const text = await res.text();
     let body: unknown = text;
     try {
@@ -172,7 +173,7 @@ function s3SignedHeaders(
 
 export async function putFile(env: SystemEnv, namespace: string, bucket: string, key: string, body: Uint8Array | string): Promise<void> {
   const url = new URL(objectUrl(serviceOrigin(env, "s3dfs"), { bucket, key }));
-  const res = await fetch(url, {
+  const res = await mosFetch(env, url, {
     method: "PUT",
     headers: s3SignedHeaders(env, "PUT", url, namespace, body),
     body: typeof body === "string" ? body : body,
@@ -182,7 +183,7 @@ export async function putFile(env: SystemEnv, namespace: string, bucket: string,
 
 export async function getFile(env: SystemEnv, namespace: string, bucket: string, key: string): Promise<string | null> {
   const url = new URL(objectUrl(serviceOrigin(env, "s3dfs"), { bucket, key }));
-  const res = await fetch(url, {
+  const res = await mosFetch(env, url, {
     headers: s3SignedHeaders(env, "GET", url, namespace),
   });
   if (res.status === 404) return null;
@@ -197,7 +198,7 @@ export async function getFileBytes(
   key: string,
 ): Promise<{ bytes: Uint8Array; contentType: string } | null> {
   const url = new URL(objectUrl(serviceOrigin(env, "s3dfs"), { bucket, key }));
-  const res = await fetch(url, {
+  const res = await mosFetch(env, url, {
     headers: s3SignedHeaders(env, "GET", url, namespace),
   });
   if (res.status === 404) return null;
@@ -214,7 +215,7 @@ export async function submitTask(env: SystemEnv, namespace: string, input: {
   label?: string;
   timeoutSec?: number;
 }): Promise<{ job?: { id?: string; logKey?: string; resultKey?: string; status?: string; label?: string; timeoutSec?: number }; created?: boolean }> {
-  const res = await fetch(`${serviceOrigin(env, "stardust")}/v1/jobs`, {
+  const res = await mosFetch(env, `${serviceOrigin(env, "stardust")}/v1/jobs`, {
     method: "POST",
     headers: { "content-type": "application/json", ...auth(env) },
     body: JSON.stringify({ ...input, namespace }),
@@ -226,7 +227,7 @@ export async function submitTask(env: SystemEnv, namespace: string, input: {
 
 /** 读取工人心跳。是否匹配由 Mos 能力标签判断，原始状态仍留在 stardust。 */
 export async function listWorkers(env: SystemEnv, signal?: AbortSignal): Promise<WorkerHeartbeat[]> {
-  const res = await fetch(`${serviceOrigin(env, "stardust")}/v1/workers`, { headers: auth(env), signal });
+  const res = await mosFetch(env, `${serviceOrigin(env, "stardust")}/v1/workers`, { headers: auth(env), signal });
   const text = await res.text();
   if (!res.ok) throw new Error(text || "工人没有列出来");
   const body = JSON.parse(text) as { workers?: WorkerHeartbeat[] };
@@ -235,7 +236,7 @@ export async function listWorkers(env: SystemEnv, signal?: AbortSignal): Promise
 
 /** 节点凭证（stardust 开启节点认证时）。没有返回 null。 */
 export async function getNodeCredential<T>(env: SystemEnv, nodeId: string): Promise<T | null> {
-  const res = await fetch(`${serviceOrigin(env, "stardust")}/v1/nodes/${encodeURIComponent(nodeId)}/credential`, {
+  const res = await mosFetch(env, `${serviceOrigin(env, "stardust")}/v1/nodes/${encodeURIComponent(nodeId)}/credential`, {
     headers: auth(env),
   });
   if (res.status === 404) return null;
@@ -245,7 +246,7 @@ export async function getNodeCredential<T>(env: SystemEnv, nodeId: string): Prom
 }
 
 export async function putNodeCredential(env: SystemEnv, credential: { nodeId: string }): Promise<void> {
-  const res = await fetch(`${serviceOrigin(env, "stardust")}/v1/nodes/${encodeURIComponent(credential.nodeId)}/credential`, {
+  const res = await mosFetch(env, `${serviceOrigin(env, "stardust")}/v1/nodes/${encodeURIComponent(credential.nodeId)}/credential`, {
     method: "PUT",
     headers: { ...auth(env), "content-type": "application/json" },
     body: JSON.stringify(credential),
@@ -255,7 +256,7 @@ export async function putNodeCredential(env: SystemEnv, credential: { nodeId: st
 
 /** 吊销 nodeId 在 at 及以前签发的凭证。 */
 export async function revokeNode(env: SystemEnv, nodeId: string, at: number): Promise<void> {
-  const res = await fetch(`${serviceOrigin(env, "stardust")}/v1/nodes/${encodeURIComponent(nodeId)}/revoke`, {
+  const res = await mosFetch(env, `${serviceOrigin(env, "stardust")}/v1/nodes/${encodeURIComponent(nodeId)}/revoke`, {
     method: "POST",
     headers: { ...auth(env), "content-type": "application/json" },
     body: JSON.stringify({ at }),
@@ -280,7 +281,7 @@ export async function waitTask(env: SystemEnv, id: string, attempts = 40): Promi
 }
 
 export async function listTasks(env: SystemEnv, namespace: string): Promise<unknown> {
-  const res = await fetch(`${serviceOrigin(env, "stardust")}/v1/jobs?namespace=${encodeURIComponent(namespace)}`, {
+  const res = await mosFetch(env, `${serviceOrigin(env, "stardust")}/v1/jobs?namespace=${encodeURIComponent(namespace)}`, {
     headers: auth(env),
   });
   const text = await res.text();
@@ -289,7 +290,7 @@ export async function listTasks(env: SystemEnv, namespace: string): Promise<unkn
 }
 
 export async function getTask(env: SystemEnv, id: string): Promise<unknown> {
-  const res = await fetch(`${serviceOrigin(env, "stardust")}/v1/jobs/${encodeURIComponent(id)}`, {
+  const res = await mosFetch(env, `${serviceOrigin(env, "stardust")}/v1/jobs/${encodeURIComponent(id)}`, {
     headers: auth(env),
   });
   const text = await res.text();
@@ -298,7 +299,7 @@ export async function getTask(env: SystemEnv, id: string): Promise<unknown> {
 }
 
 export async function cancelTask(env: SystemEnv, id: string): Promise<unknown> {
-  const res = await fetch(`${serviceOrigin(env, "stardust")}/v1/jobs/${encodeURIComponent(id)}/cancel`, {
+  const res = await mosFetch(env, `${serviceOrigin(env, "stardust")}/v1/jobs/${encodeURIComponent(id)}/cancel`, {
     method: "POST",
     headers: auth(env),
   });
@@ -308,7 +309,7 @@ export async function cancelTask(env: SystemEnv, id: string): Promise<unknown> {
 }
 
 export async function getTaskLog(env: SystemEnv, id: string): Promise<string> {
-  const res = await fetch(`${serviceOrigin(env, "stardust")}/v1/jobs/${encodeURIComponent(id)}/log`, {
+  const res = await mosFetch(env, `${serviceOrigin(env, "stardust")}/v1/jobs/${encodeURIComponent(id)}/log`, {
     headers: auth(env),
   });
   const text = await res.text();
@@ -318,7 +319,7 @@ export async function getTaskLog(env: SystemEnv, id: string): Promise<string> {
 }
 
 export async function getTaskResult(env: SystemEnv, id: string): Promise<string> {
-  const res = await fetch(`${serviceOrigin(env, "stardust")}/v1/jobs/${encodeURIComponent(id)}/result`, {
+  const res = await mosFetch(env, `${serviceOrigin(env, "stardust")}/v1/jobs/${encodeURIComponent(id)}/result`, {
     headers: auth(env),
   });
   const text = await res.text();

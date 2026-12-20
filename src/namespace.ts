@@ -1,6 +1,7 @@
 import { readFile } from "node:fs/promises";
 import { withClusterDefaults } from "./cluster-config.ts";
 import path from "node:path";
+import { tlsFiles } from "./node-tls.ts";
 
 export async function loadSystemEnv(root: string): Promise<Record<string, string>> {
   const env: Record<string, string> = {};
@@ -32,6 +33,12 @@ export async function loadSystemEnv(root: string): Promise<Record<string, string
     ) {
       env[key] = value;
     }
+  }
+  if (env.MOS_TLS?.trim() === "1") {
+    const files = tlsFiles(root, env);
+    env.MOS_TLS_CERT ||= files.cert;
+    env.MOS_TLS_KEY ||= files.key;
+    env.MOS_TLS_CA ||= files.ca;
   }
   return withClusterDefaults(env);
 }
