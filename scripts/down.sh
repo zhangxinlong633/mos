@@ -3,6 +3,10 @@ ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 set -a
 # shellcheck disable=SC1091
 . "$ROOT/config/system.env"
+if [ -f "$ROOT/config/system.local.env" ]; then
+  # shellcheck disable=SC1091
+  . "$ROOT/config/system.local.env"
+fi
 set +a
 
 for name in stardust-worker stardust-api s3dfs record; do

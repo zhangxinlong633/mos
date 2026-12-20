@@ -5,7 +5,7 @@
  */
 import { existsSync } from "node:fs";
 import { resolve } from "node:path";
-import { getRecord, listTasks, listWorkers, openClient, s3dfsHealth, scanRecordKeys } from "../src/client.ts";
+import { getRecord, listTasks, listWorkers, openClient, s3dfsHealth, scanRecordKeys, serviceOrigin } from "../src/client.ts";
 import { summarizeWorkers } from "../src/worker-health.ts";
 import { formatAuditLine, sortAuditEntries, type AuditEntry } from "../src/audit.ts";
 import { isStale, type NodeIdentity } from "../src/node-identity.ts";
@@ -82,10 +82,10 @@ function envNum(key: string, fallback: number): number {
 }
 
 async function diagKvdb(): Promise<string[]> {
-  const port = env.RECORD_PORT ?? "9820";
+  const origin = serviceOrigin(env, "record");
   const [ping, stats] = await Promise.all([
-    probe(`http://127.0.0.1:${port}/_dleveldb/chord/ping`),
-    probe(`http://127.0.0.1:${port}/_dleveldb/stats`),
+    probe(`${origin}/_dleveldb/chord/ping`),
+    probe(`${origin}/_dleveldb/stats`),
   ]);
   const body = asRecord(ping.body);
   const st = asRecord(stats.body);
@@ -132,7 +132,7 @@ async function diagFs(): Promise<string[]> {
     probe(`http://127.0.0.1:${port}/_s3dfs/health`),
     s3dfsHealth(env),
     probe(`http://127.0.0.1:${port}/_s3dfs/cluster`),
-    probe(`http://127.0.0.1:${indexPort}/_dleveldb/stats`),
+    probe(`http://${env.S3DFS_INDEX_HOST ?? "127.0.0.1"}:${indexPort}/_dleveldb/stats`),
   ]);
   const body = asRecord(health.body ?? healthProbe.body);
   const cl = asRecord(cluster.body);

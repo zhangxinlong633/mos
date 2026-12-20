@@ -107,7 +107,11 @@
 
 ### 0.5 拉起脚本只能拉起单机
 
-**现在：** `scripts/up.sh` 写死了 `DLEVELDB_NODE_ID=node-1`、`DLEVELDB_ADVERTISE_ADDR=127.0.0.1:…`、`S3DFS_BLOCK_NODES=block1=127.0.0.1:…`、`S3DFS_STRICT_LAYOUT=0`，s3dfs 索引的副本数也写死为 1。
+**已做（2026-12-20）：** 新增 `MOS_CLUSTER`，格式为 `编号@地址[/故障域]`，含本机，每台写同一份。`src/cluster-config.ts` 按本机编号推出记录、索引、块节点、队列的编号、广播地址和对端，副本数取 `min(3, 台数)`，开启严格布局，故障域默认是编号。会拒绝回环地址、重复编号或地址、本机不在表里、和旧写法混用、缺少 s3dfs 密钥，都在拉起前报错。客户端读配置时补上本机集群地址。`up.sh`、`down.sh` 读 `config/system.local.env`。没配 `MOS_CLUSTER` 时生成的值和原来完全一样，仍是 `node-1`、`index1`、`block1`，因为 s3dfs 的对象定位里记着块节点编号。
+
+已验证：单机重启；用本机局域网地址的单成员多机模式拉起，记录、索引、队列绑定在局域网地址，严格布局健康，`task-storage-run` 通过。**还没验证：** 两台真机互相加入，需要第二台机器。
+
+**原来：** `scripts/up.sh` 写死了 `DLEVELDB_NODE_ID=node-1`、`DLEVELDB_ADVERTISE_ADDR=127.0.0.1:…`、`S3DFS_BLOCK_NODES=block1=127.0.0.1:…`、`S3DFS_STRICT_LAYOUT=0`，s3dfs 索引的副本数也写死为 1。
 
 **为什么要紧：** 第二台机器照着这个脚本拉起，只会得到第二个各自独立的单机，不会加入同一个集群。文档里的“第二台写进 `MOS_PEERS`”，在存储块节点和索引上根本接不上。
 

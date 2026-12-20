@@ -7,11 +7,17 @@ cd "$ROOT"
 set -a
 # shellcheck disable=SC1091
 . "$ROOT/config/system.env"
+if [ -f "$ROOT/config/system.local.env" ]; then
+  # shellcheck disable=SC1091
+  . "$ROOT/config/system.local.env"
+fi
 set +a
 
 # 节点编号或资源配置非法时，在拉起任何服务前退出。
 STARDUST_WORKER_ID="$(bun "$ROOT/scripts/node-id.ts")"
 export STARDUST_WORKER_ID
+LAYOUT="$(bun "$ROOT/scripts/cluster-env.ts")"
+eval "$LAYOUT"
 MOS_WORKER_LABELS="$(WASM="${WASM:-0}" bun "$ROOT/scripts/worker-labels.ts")"
 
 mkdir -p "$ROOT/var/log" "$ROOT/$RECORD_DIR" "$ROOT/$S3DFS_INDEX_DIR" "$ROOT/$S3DFS_BLOCK_DIR" "$ROOT/var/run"
@@ -65,22 +71,18 @@ fail() {
   exit 1
 }
 
-# 单机副本数为 1。MOS_PEERS 写出多于一台时，记录按多数确认，文件按副本分布。
-MOS_REPLICAS=1
-if [ -n "$MOS_PEERS" ]; then
-  MOS_REPLICAS=3
-fi
-
+# 对端、广播地址、块节点和副本数由 scripts/cluster-env.ts 推出：
+# 没有 MOS_CLUSTER 时是单机（兼容旧的 MOS_PEERS），有时按成员表拉起本机这一份。
 bun -e "import { writeLayoutFile } from './deps/s3dfs/packages/control/src/layout.ts'; writeLayoutFile(process.argv[1]); writeLayoutFile(process.argv[2]);" \
   "$ROOT/$S3DFS_INDEX_DIR" "$ROOT/$S3DFS_BLOCK_DIR"
 
 (
   export DLEVELDB_PORT="$RECORD_PORT"
   export DLEVELDB_DATA_DIR="$ROOT/$RECORD_DIR"
-  export DLEVELDB_NODE_ID=node-1
-  export DLEVELDB_ADVERTISE_ADDR="127.0.0.1:$RECORD_PORT"
-  export DLEVELDB_PEERS="$MOS_PEERS"
-  export DLEVELDB_REPLICAS="$MOS_REPLICAS"
+  export DLEVELDB_NODE_ID="$MOS_REC_NODE_ID"
+  export DLEVELDB_ADVERTISE_ADDR="$MOS_REC_ADVERTISE"
+  export DLEVELDB_PEERS="$MOS_REC_PEERS"
+  export DLEVELDB_REPLICAS="$MOS_REC_REPLICAS"
   export DLEVELDB_VNODES=1
   export DLEVELDB_SYNC=1
   spawn "$ROOT" "$ROOT/var/log/record.log" bun "$ROOT/deps/dleveldb/packages/dleveldb/src/cli.ts"
@@ -89,27 +91,28 @@ bun -e "import { writeLayoutFile } from './deps/s3dfs/packages/control/src/layou
 (
   export DLEVELDB_PORT="$S3DFS_INDEX_PORT"
   export DLEVELDB_DATA_DIR="$ROOT/$S3DFS_INDEX_DIR"
-  export DLEVELDB_NODE_ID=index1
-  export DLEVELDB_ADVERTISE_ADDR="127.0.0.1:$S3DFS_INDEX_PORT"
-  export DLEVELDB_REPLICAS=1
+  export DLEVELDB_NODE_ID="$MOS_IDX_NODE_ID"
+  export DLEVELDB_ADVERTISE_ADDR="$MOS_IDX_ADVERTISE"
+  export DLEVELDB_PEERS="$MOS_IDX_PEERS"
+  export DLEVELDB_REPLICAS="$MOS_IDX_REPLICAS"
   export DLEVELDB_VNODES=1
+  export S3DFS_INDEX_URLS="$MOS_INDEX_URLS"
   export S3DFS_DATA_DIR="$ROOT/$S3DFS_BLOCK_DIR"
-  export S3DFS_DATA_REPLICAS="${MOS_REPLICAS:-1}"
-  export S3DFS_STRICT_LAYOUT=0
+  export S3DFS_DATA_REPLICAS="$MOS_DATA_REPLICAS"
+  export S3DFS_STRICT_LAYOUT="$MOS_STRICT_LAYOUT"
   export S3DFS_API_PORT="$S3DFS_API_PORT"
-  export S3DFS_BLOCK_NODE_ID=block1
+  export S3DFS_BLOCK_NODE_ID="$MOS_BLOCK_NODE_ID"
   export S3DFS_BLOCK_PORT="$S3DFS_BLOCK_PORT"
-  export S3DFS_BLOCK_ADVERTISE="127.0.0.1:$S3DFS_BLOCK_PORT"
-  export S3DFS_BLOCK_NODES="block1=127.0.0.1:$S3DFS_BLOCK_PORT"
+  export S3DFS_BLOCK_ADVERTISE="$MOS_BLOCK_ADVERTISE"
+  export S3DFS_BLOCK_NODES="$MOS_BLOCK_NODES"
   spawn "$ROOT/deps/s3dfs" "$ROOT/var/log/s3dfs.log" bun apps/api/dist/main.js
 ) >"$ROOT/var/run/s3dfs.pid"
 
-wait_http "http://127.0.0.1:$RECORD_PORT/_dleveldb/chord/ping" || fail
+wait_http "http://$MOS_SELF_HOST:$RECORD_PORT/_dleveldb/chord/ping" || fail
 wait_http "http://127.0.0.1:$S3DFS_API_PORT/_s3dfs/health" || fail
 
 S3DFS_API_URL="http://127.0.0.1:$S3DFS_API_PORT"
-LOCAL_QUEUE_PEER="$STARDUST_WORKER_ID=${MOS_QUEUE_ADVERTISE:-http://127.0.0.1:$STARDUST_QUEUE_PORT}"
-QUEUE_PEERS="$LOCAL_QUEUE_PEER${MOS_QUEUE_PEERS:+,$MOS_QUEUE_PEERS}"
+QUEUE_PEERS="$MOS_QUEUE_PEER_LIST"
 # 队列只在 worker 进程里。api 用另一个节点名，把任务推到这台 worker。
 (
   export S3DFS_API_URL="$S3DFS_API_URL"
@@ -119,7 +122,7 @@ QUEUE_PEERS="$LOCAL_QUEUE_PEER${MOS_QUEUE_PEERS:+,$MOS_QUEUE_PEERS}"
   export STARDUST_WORKER_ID="$STARDUST_WORKER_ID"
   export STARDUST_QUEUE_PEERS="$QUEUE_PEERS"
   export STARDUST_QUEUE_LISTEN=1
-  export STARDUST_QUEUE_HOST="${STARDUST_QUEUE_HOST:-127.0.0.1}"
+  export STARDUST_QUEUE_HOST="$MOS_QUEUE_BIND"
   export STARDUST_QUEUE_PORT="$STARDUST_QUEUE_PORT"
   export STARDUST_LABELS="${STARDUST_LABELS:+$STARDUST_LABELS,}$MOS_WORKER_LABELS"
   spawn "$ROOT/deps/stardust" "$ROOT/var/log/stardust-worker.log" bun apps/worker/src/main.ts
@@ -135,7 +138,7 @@ worker_gone() {
 i=0
 while [ "$i" -lt 30 ]; do
   worker_alive || worker_gone
-  if curl -fsS "http://127.0.0.1:$STARDUST_QUEUE_PORT/" >/dev/null 2>&1; then
+  if curl -fsS "http://$MOS_QUEUE_BIND:$STARDUST_QUEUE_PORT/" >/dev/null 2>&1; then
     break
   fi
   if lsof -nP -tiTCP:"$STARDUST_QUEUE_PORT" -sTCP:LISTEN >/dev/null 2>&1; then
@@ -167,4 +170,4 @@ wait_http "http://127.0.0.1:$STARDUST_API_PORT/health" || {
 worker_alive || worker_gone
 
 echo $$ >"$ROOT/var/run/up.pid"
-echo "up  record :$RECORD_PORT  s3dfs :$S3DFS_API_PORT  stardust :$STARDUST_API_PORT"
+echo "up  $MOS_MODE $STARDUST_WORKER_ID@$MOS_SELF_HOST  record :$RECORD_PORT  s3dfs :$S3DFS_API_PORT  stardust :$STARDUST_API_PORT"

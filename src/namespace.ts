@@ -1,4 +1,5 @@
 import { readFile } from "node:fs/promises";
+import { withClusterDefaults } from "./cluster-config.ts";
 import path from "node:path";
 
 export async function loadSystemEnv(root: string): Promise<Record<string, string>> {
@@ -32,7 +33,7 @@ export async function loadSystemEnv(root: string): Promise<Record<string, string
       env[key] = value;
     }
   }
-  return env;
+  return withClusterDefaults(env);
 }
 
 /** Mos 调用三套组件时带上的命名空间。组件自己不设默认值。 */

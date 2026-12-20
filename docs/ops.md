@@ -45,6 +45,8 @@ Matrix-OS，简写 Mos。它是 Decentralized Distributed Operating System。运
 - `STARDUST_QUEUE_HOST`：本机队列监听的内网地址；单机保持 `127.0.0.1`。
 - `MOS_QUEUE_ADVERTISE`：其他工人访问本机队列的可达地址。
 - `MOS_QUEUE_PEERS`：其他工人的 `id=url`，与它们各自的节点编号一致。
+- `MOS_CLUSTER`：多机成员表，格式 `编号@地址[/故障域]`，含本机，每台写同一份。`up.sh` 按本机编号推出记录、索引、块节点和队列的对端，副本数取 `min(3, 台数)`，开启 s3dfs 严格布局，故障域默认是编号。配了它就不要再配 `MOS_PEERS`、`MOS_QUEUE_PEERS`、`MOS_QUEUE_ADVERTISE`，并要设置 `S3DFS_ACCESS_KEY`、`S3DFS_SECRET_KEY`。地址不能是回环地址。配置有误时 `up.sh` 在拉起任何服务前退出。`bun scripts/cluster-env.ts` 可看推出来的值（要先 source 配置）。
+- `config/system.local.env`：本机覆盖，`up.sh`、`down.sh` 和客户端都会读。
 - `MOS_NODE_ID`：本机节点编号，也是 stardust 工人编号。默认短主机名，`bun scripts/node-id.ts` 可看。多机时每台必须不同，撞编号的工人拒绝启动。
 - 两端要使用同一份 s3dfs 任务桶和相同的 `STARDUST_TOKEN`。工人启动时自动写能力和租约；`MOS_NODES` 只供不支持新版心跳的旧环境兜底。
 
