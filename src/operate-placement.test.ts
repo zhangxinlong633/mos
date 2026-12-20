@@ -159,12 +159,12 @@ test("批量缺少或重复显式键时整批拒绝，不落队列或者任务�
   expect(c.metrics.workers).toBe(0);
 });
 
-test("网关批量入口校验令牌与请求，并返回原顺序的任务回执", async () => {
+test("网关批量入口校验令牌与请求，不同调用方同时提交都完成，同一调用方超额才限流", async () => {
   await using c = await cluster();
   const token = "test-gateway-token";
   const root = path.join(import.meta.dir, "..");
   const proc = Bun.spawn([process.execPath, "scripts/client-serve.ts"], {
-    cwd: root, env: { ...c.mockEnv, MOS_ROOT: root, MOS_GATEWAY_TOKEN: token, CLIENT_PORT: "0" },
+    cwd: root, env: { ...c.mockEnv, MOS_ROOT: root, MOS_GATEWAY_TOKEN: token, CLIENT_PORT: "0", MOS_GATEWAY_BURST: "1", MOS_GATEWAY_RATE: "0.001" },
     stdout: "pipe", stderr: "inherit",
   });
   try {
@@ -180,9 +180,12 @@ test("网关批量入口校验令牌与请求，并返回原顺序的任务回�
     }
     reader.releaseLock();
     const url = `http://127.0.0.1:${port}/api/submit-batch`;
-    const submit = (body: object, auth?: string) => fetch(url, {
+    const submit = (body: object, auth?: string, caller = "a") => fetch(url, {
       method: "POST",
-      headers: { "content-type": "application/json", ...(auth ? { authorization: `Bearer ${auth}` } : {}) },
+      headers: {
+        "content-type": "application/json", "x-mos-caller": caller,
+        ...(auth ? { authorization: `Bearer ${auth}` } : {}),
+      },
       body: JSON.stringify(body),
     });
     const jobs = [{ program: c.program, idempotencyKey: "gw-200" }];
@@ -191,24 +194,27 @@ test("网关批量入口校验令牌与请求，并返回原顺序的任务回�
     const entered = Promise.withResolvers<void>();
     const resume = Promise.withResolvers<void>();
     c.hold.submit = { entered: entered.resolve, pause: resume.promise };
-    const request = submit({ jobs }, token);
+    const first = submit({ jobs }, token, "a");
+    const second = submit({ jobs: [{ program: c.program, idempotencyKey: "gw-201" }] }, token, "b");
     try {
-      await Promise.race([entered.promise, request.then(() => { throw new Error("批量没有进入提交"); })]);
-      const busy = await submit({ jobs }, token);
+      await Promise.race([entered.promise, first.then(() => { throw new Error("批量没有进入提交"); })]);
+      const busy = await submit({ jobs: [{ program: c.program, idempotencyKey: "gw-202" }] }, token, "a");
       expect(busy.status).toBe(429);
       expect(busy.headers.has("retry-after")).toBe(true);
     } finally {
       c.hold.submit = undefined;
       resume.resolve();
     }
-    const accepted = await request;
-    expect(accepted.status).toBe(200);
-    expect(await accepted.json()).toMatchObject({
+    const [a, b] = await Promise.all([first, second]);
+    expect(a.status).toBe(200);
+    expect(b.status).toBe(200);
+    expect(await a.json()).toMatchObject({
       accepted: 1, failed: 0, results: [{ ok: true, jobId: "j", idempotencyKey: "gw-200" }],
     });
+    expect(await b.json()).toMatchObject({ accepted: 1, failed: 0, results: [{ ok: true, idempotencyKey: "gw-201" }] });
     expect(c.metrics.workers).toBe(1);
-    expect((await submit({ jobs }, token)).status).toBe(200);
-    expect(c.metrics.workers).toBe(2);
+    expect((await submit({ jobs }, token, "c")).status).toBe(200);
+    expect(c.metrics.workers).toBe(1);
   } finally {
     proc.kill();
     await proc.exited;

@@ -21,13 +21,15 @@ import {
 import { submitGuiLocal } from "../src/gui/submit.ts";
 import { wantGui, type Program } from "../src/place.ts";
 import { handleWorkbench } from "./neo-workbench-api.ts";
-import { AuditEntry, auditKey, buildAuditEntry, formatAuditLine, sortAuditEntries } from "../src/audit.ts";
+import { AuditEntry, formatAuditLine, sortAuditEntries } from "../src/audit.ts";
 import type { NodeIdentity } from "../src/node-identity.ts";
 import { cargoLine, taskStateLine } from "../src/status-view.ts";
 import { inferState, isVerified, type FileRef, type TaskRecord } from "../src/task-record.ts";
 import { foldStardustStatus, type MosTaskState } from "../src/task-state.ts";
 import { gatewayAllowed } from "../src/gateway-auth.ts";
 import { parseBatchJobs } from "../src/submit-batch.ts";
+import { createOperator, type OperateRequest } from "../src/operator.ts";
+import { createGatewayLimiter, gatewayCaller } from "../src/gateway-limit.ts";
 
 const root = path.resolve(process.env.MOS_ROOT ?? path.join(import.meta.dir, ".."));
 const port = Number(process.env.CLIENT_PORT ?? "9780");
@@ -43,7 +45,12 @@ const neoConfig = process.env.MOS_NEO_CONFIG?.trim()
 const recentUploads: { bucket: string; key: string; bytes: number; at: string; mime?: string; name?: string }[] = [];
 const gatewayStartedAt = Date.now();
 const gatewayToken = env.MOS_GATEWAY_TOKEN?.trim() ?? "";
-let batchActive = false;
+const operator = createOperator({ root, env, namespace, actor: process.env.MOS_ACTOR || "console" });
+const limiter = createGatewayLimiter({
+  ratePerSec: Number(env.MOS_GATEWAY_RATE ?? "200") || 200,
+  burst: Number(env.MOS_GATEWAY_BURST ?? "1000") || 1000,
+  maxInflight: Number(env.MOS_GATEWAY_MAX_INFLIGHT ?? "2000") || 2000,
+});
 
 function json(data: unknown, status = 200): Response {
   return new Response(JSON.stringify(data), {
@@ -482,34 +489,7 @@ async function buildTasks(reqHost: string) {
   return { jobs: [...byId.values()].slice(0, 40), namespace };
 }
 
-/** 统一审计：网关的管理动作也留痕。 */
-let auditSeq = 0;
-
-async function writeAudit(input: {
-  action: string;
-  target: string;
-  ok: boolean;
-  detail?: Record<string, unknown>;
-  error?: string;
-}): Promise<void> {
-  const now = Date.now();
-  auditSeq += 1;
-  const entry = buildAuditEntry({
-    actor: process.env.MOS_ACTOR || "console",
-    action: input.action,
-    target: input.target,
-    ok: input.ok,
-    namespace,
-    now,
-    ...(input.detail ? { detail: input.detail } : {}),
-    ...(input.error ? { error: input.error } : {}),
-  });
-  try {
-    await putRecord(env, namespace, auditKey({ now, seq: auditSeq }), JSON.stringify(entry));
-  } catch {
-    // 审计失败不拦业务
-  }
-}
+const writeAudit = operator.audit;
 
 async function buildAudit(limit = 50) {
   const want = Math.max(1, Math.min(200, limit));
@@ -599,27 +579,24 @@ async function submitProgram(
   });
 }
 
-async function callOperate(payload: object): Promise<{ ok: boolean; status: number; body: unknown }> {
-  const proc = Bun.spawn(["bun", path.join(root, "src/operate.ts")], {
-    cwd: root,
-    stdin: new Blob([JSON.stringify(payload)]),
-    stdout: "pipe",
-    stderr: "pipe",
-  });
-  const [stdout, stderr] = await Promise.all([
-    new Response(proc.stdout).text(),
-    new Response(proc.stderr).text(),
-  ]);
-  const code = await proc.exited;
-  const text = (stdout || stderr).trim();
-  if (code !== 0) {
-    return { ok: false, status: 502, body: { error: text || `operate 退出码 ${code}` } };
+async function callOperate(payload: OperateRequest): Promise<{ ok: boolean; status: number; body: unknown }> {
+  let text: string;
+  try {
+    text = (await operator.run(payload)).trim();
+  } catch (err) {
+    return { ok: false, status: 502, body: { error: err instanceof Error ? err.message : String(err) } };
   }
   try {
     return { ok: true, status: 200, body: JSON.parse(text) };
   } catch {
     return { ok: true, status: 200, body: { message: text } };
   }
+}
+
+function tooBusy(reason: string, retryAfterSec: number): Response {
+  const response = json({ error: reason }, 429);
+  response.headers.set("retry-after", String(retryAfterSec));
+  return response;
 }
 
 type OutputRead = {
@@ -1053,7 +1030,7 @@ const server = Bun.serve({
   // Bun 默认 10s 就掐断请求；stardust 的列表接口在任务多时要 8s 以上，
   // 一旦叠加就会 502。放宽到 120s，真正的超时由各客户端的 AbortSignal 管。
   idleTimeout: 120,
-  async fetch(req) {
+  async fetch(req, srv) {
     const url = new URL(req.url);
     const reqHost = req.headers.get("host") || `127.0.0.1:${port}`;
 
@@ -1113,28 +1090,8 @@ const server = Bun.serve({
       if (url.pathname === "/api/verify" && req.method === "POST") {
         const body = await req.json() as { id?: string };
         if (!body.id) return json({ error: "需要 id" }, 400);
-        const proc = Bun.spawn(["bun", path.join(root, "src/operate.ts")], {
-          cwd: root,
-          stdin: "pipe",
-          stdout: "pipe",
-          stderr: "pipe",
-        });
-        proc.stdin.write(JSON.stringify({ op: "verify", id: body.id }));
-        proc.stdin.end();
-        const [stdout, stderr] = await Promise.all([
-          new Response(proc.stdout).text(),
-          new Response(proc.stderr).text(),
-        ]);
-        const code = await proc.exited;
-        const text = (stdout || stderr).trim();
-        if (code !== 0) {
-          return json({ error: text || `补核退出码 ${code}` }, 502);
-        }
-        try {
-          return json(JSON.parse(text));
-        } catch {
-          return json({ message: text });
-        }
+        const result = await callOperate({ op: "verify", id: body.id });
+        return json(result.body, result.status);
       }
       if (url.pathname === "/api/submit-batch" && req.method === "POST") {
         let jobs;
@@ -1144,23 +1101,21 @@ const server = Bun.serve({
         } catch (err) {
           return json({ error: err instanceof Error ? err.message : String(err) }, 400);
         }
-        if (batchActive) {
-          const response = json({ error: "本网关已有一批任务正在提交，请用相同幂等键稍后重试。" }, 429);
-          response.headers.set("retry-after", "1");
-          return response;
-        }
-        batchActive = true;
+        const slot = limiter.take(gatewayCaller(req.headers, srv.requestIP(req)?.address), jobs.length);
+        if (!slot.ok) return tooBusy(slot.reason, slot.retryAfterSec);
         try {
           const result = await callOperate({ op: "submit-batch", jobs });
           return json(result.body, result.status);
         } finally {
-          batchActive = false;
+          slot.release();
         }
       }
       if (url.pathname === "/api/submit" && req.method === "POST") {
         const body = await req.json() as { program?: string; idempotencyKey?: string; inputs?: FileRef[]; files?: FileRef[]; wait?: boolean };
         if (!body.program) return json({ error: "需要 program" }, 400);
-        const result = await submitProgram(body.program, body);
+        const slot = limiter.take(gatewayCaller(req.headers, srv.requestIP(req)?.address), 1);
+        if (!slot.ok) return tooBusy(slot.reason, slot.retryAfterSec);
+        const result = await submitProgram(body.program, body).finally(slot.release);
         if (result.ok && result.body && typeof result.body === "object" && result.body !== null) {
           const payload = result.body as { ui?: { kind?: string; url?: string; note?: string } };
           if (payload.ui) payload.ui = publicUi(payload.ui, reqHost);
