@@ -1,4 +1,5 @@
 // 运营动作：提交、查看、列出、取消任务。命令行入口和网关共用一份，网关常驻时连接与工人快照跨请求复用。
+import { AsyncLocalStorage } from "node:async_hooks";
 import path from "node:path";
 import os from "node:os";
 import { readFile } from "node:fs/promises";
@@ -12,11 +13,14 @@ import {
   putFile,
   putRecord,
   s3dfsHealth,
+  scanRecordKeys,
   submitTask,
   waitTask,
   type JobProgress,
   type SystemEnv,
 } from "./client.ts";
+import { mosFetch } from "./tls-fetch.ts";
+import { serviceOrigin } from "./client.ts";
 import { buildAuditEntry, auditKey } from "./audit.ts";
 import { detectGuiCapability } from "./gui/capability.ts";
 import { submitGuiLocal } from "./gui/submit.ts";
@@ -33,6 +37,16 @@ import {
 } from "./place.ts";
 import { acceptsCapacityLabel, capToApproved, nodeFromWorker, planPlacement, taskLabel, type WorkerHeartbeat } from "./task-placement.ts";
 import { memberStore } from "./member-store.ts";
+import { authzEnabled, GrantDenied, requireAuthzStorage, requireGrant, roleForOp } from "./grant.ts";
+import { quotaExceeded, readQuota } from "./quota.ts";
+import { namespaceUsage } from "./usage.ts";
+import { liveReservations, reservedNeed, writeReservation } from "./reserve.ts";
+import { readSecret, redactSecrets } from "./secrets.ts";
+import { resolveSecrets } from "./secrets.ts";
+import { newTraceId } from "./trace.ts";
+import { stageDurations } from "./trace-stages.ts";
+import { locateFile } from "./client.ts";
+import { auditDigest } from "./audit-chain.ts";
 import { pullMemberTable, type MemberTable } from "./membership.ts";
 import type { Capacity } from "./resources.ts";
 import { s3dfsReadyMessage } from "./ready.ts";
@@ -68,6 +82,14 @@ export type OperateRequest = {
   /** 入口页挂住秒数。 */
   uiHoldSec?: number;
   format?: "json" | "summary";
+  /** 要操作的命名空间。不写就用这台入口的命名空间。 */
+  namespace?: string;
+  rerunOf?: string;
+  graceSec?: number;
+  gang?: boolean;
+  reserveSec?: number;
+  intervalSec?: number;
+  cronId?: string;
 };
 
 export type AuditInput = {
@@ -79,10 +101,12 @@ export type AuditInput = {
 };
 
 export type Operator = {
-  /** 返回要交给调用方的文本；失败时抛错。 */
-  run(req: OperateRequest): Promise<string>;
+  /** 返回要交给调用方的文本；失败时抛错。网关按请求传入 caller。 */
+  run(req: OperateRequest, as?: { caller?: string }): Promise<string>;
   audit(input: AuditInput): Promise<void>;
 };
+
+const callers = new AsyncLocalStorage<string>();
 
 type BatchContext = {
   workers: () => Promise<WorkerHeartbeat[]>;
@@ -119,11 +143,15 @@ export function createOperator(opts: {
   env: SystemEnv;
   namespace: string;
   actor?: string;
+  /** 授权主体。开了 MOS_AUTHZ 时按它查角色。 */
+  caller?: string;
   /** 跨请求共用的工人清单快照有效期。 */
   workersTtlMs?: number;
 }): Operator {
   const { root, env, namespace } = opts;
   const actor = opts.actor ?? (process.env.MOS_ACTOR || "neo");
+  const defaultCaller = opts.caller ?? (env.MOS_CALLER?.trim() || actor);
+  const who = () => callers.getStore() ?? defaultCaller;
   const nodeId = localNodeId(env);
   const sharedWorkers = batchSnapshot(
     () => listWorkers(env, AbortSignal.timeout(10_000)),
@@ -192,12 +220,13 @@ export function createOperator(opts: {
 
   /** 统一审计：管理动作留痕在命名空间里，失败也不吞。 */
   let auditSeq = 0;
+  let auditPrev = "0".repeat(64);
 
   async function writeAudit(input: AuditInput): Promise<void> {
     const now = Date.now();
     auditSeq += 1;
     const entry = buildAuditEntry({
-      actor,
+      actor: who(),
       node: nodeId,
       action: input.action,
       target: input.target,
@@ -207,8 +236,11 @@ export function createOperator(opts: {
       ...(input.detail ? { detail: input.detail } : {}),
       ...(input.error ? { error: input.error } : {}),
     });
+    const digest = auditDigest(entry, auditPrev);
+    const chained = { ...entry, prev: auditPrev, digest };
+    auditPrev = digest;
     try {
-      await putRecord(env, namespace, auditKey({ now, seq: auditSeq }), JSON.stringify(entry));
+      await putRecord(env, namespace, auditKey({ now, seq: auditSeq }), JSON.stringify(chained));
     } catch {
       // 审计写不进不该拦住业务，但也不假装写过。
     }
@@ -272,7 +304,18 @@ export function createOperator(opts: {
         lastError: isTerminal(target) ? job.lastError || `任务状态：${job.status}` : undefined,
       });
       if (!next) return record;
-      if (isTerminal(target)) next.exitCode = job.exitCode ?? null;
+      if (isTerminal(target)) {
+        next.exitCode = job.exitCode ?? null;
+        next.stages = stageDurations({
+          submitMs: record.stages?.submitMs,
+          createdAt: job.createdAt,
+          claimedAt: job.claimedAt,
+          executionStartedAt: job.executionStartedAt,
+          executionFinishedAt: job.executionFinishedAt,
+          finishedAt: job.finishedAt ?? job.updatedAt,
+          verifiedAt: null,
+        });
+      }
       if (state !== next.state) await saveTaskRecord(next);
       return next;
     }
@@ -315,6 +358,15 @@ export function createOperator(opts: {
       verdict,
       resultBytes,
     });
+    settled.stages = stageDurations({
+      submitMs: record.stages?.submitMs,
+      createdAt: job.createdAt,
+      claimedAt: job.claimedAt,
+      executionStartedAt: job.executionStartedAt,
+      executionFinishedAt: job.executionFinishedAt,
+      finishedAt: job.finishedAt ?? job.updatedAt,
+      verifiedAt: Date.now(),
+    });
     await saveTaskRecord(settled);
     return settled;
   }
@@ -339,6 +391,8 @@ export function createOperator(opts: {
         verified: isVerified(record),
         ...(record.verifyReasons?.length ? { verifyReasons: record.verifyReasons } : {}),
         ...(record.program ? { program: record.program } : {}),
+        ...(record.stages ? { stages: record.stages } : {}),
+        ...(record.traceId ? { traceId: record.traceId } : {}),
       };
     }));
     const merged = [...enriched, ...jobs.slice(20)];
@@ -349,8 +403,24 @@ export function createOperator(opts: {
 
   async function runGet(req: OperateRequest): Promise<string> {
     if (!req.id) throw new Error("get 需要 id。");
-    const [job, record] = await Promise.all([getTask(env, req.id), readTaskRecord(req.id)]);
-    return JSON.stringify({ job, record }, null, 2);
+    const [job, loaded] = await Promise.all([getTask(env, req.id), readTaskRecord(req.id)]);
+    let record = loaded;
+    const jobNs = (job as { job?: { namespace?: string | null } }).job?.namespace;
+    if (jobNs && jobNs !== namespace) throw new GrantDenied(`任务 ${req.id} 不在命名空间 ${namespace}。`);
+    if (record?.waiting && record.waitUntil && Date.now() > record.waitUntil && !isTerminal(inferState(record))) {
+      const status = (job as { job?: { status?: string } }).job?.status;
+      if (status === "queued") {
+        await cancelTask(env, req.id).catch(() => undefined);
+        if (await moveTask(record, "failed", { lastError: "等待对得上的机器超时" })) {
+          record = { ...record, state: "failed", lastError: "等待对得上的机器超时" };
+        }
+      }
+    }
+    const secrets = record?.secrets?.length
+      ? await Promise.all(record.secrets.map((name) => readSecret(env, name).catch(() => null)))
+      : [];
+    const text = JSON.stringify({ job, record }, null, 2);
+    return redactSecrets(text, secrets.filter((item): item is string => Boolean(item)));
   }
 
   /**
@@ -389,21 +459,61 @@ export function createOperator(opts: {
 
   async function runDelete(req: OperateRequest): Promise<string> {
     if (!req.id) throw new Error("delete 需要 id。");
+    if (authzEnabled(env)) {
+      const record = await readTaskRecord(req.id);
+      const role = await requireGrant(env, { subject: who(), namespace, need: "submit" });
+      if (role === "submit" && record?.caller !== who()) {
+        throw new GrantDenied(`${who()} 只能取消自己提交的任务。`);
+      }
+    }
+    const graceSec = req.graceSec ?? 0;
+    if (graceSec > 0) {
+      await putRecord(env, namespace, `cancel/${req.id}`, JSON.stringify({ graceSec, at: Date.now() }));
+      await Bun.sleep(Math.min(graceSec, 60) * 1000);
+    }
     const result = await cancelTask(env, req.id);
     const record = await readTaskRecord(req.id);
     if (record) {
       await moveTask(record, "cancelled");
     }
-    await writeAudit({ action: "task.cancel", target: `task/${req.id}`, ok: true });
+    await writeAudit({ action: "task.cancel", target: `task/${req.id}`, ok: true, detail: { graceSec } });
     return JSON.stringify(result, null, 2);
   }
 
   async function runSubmit(req: OperateRequest, preview = false, batch?: BatchContext) {
+    const submitStartedAt = Date.now();
     if (!req.program) throw new Error("需要 program，指向一份程序清单。");
     const program = await (batch?.program ?? readProgram)(path.resolve(root, req.program));
     if (!program.command?.length) throw new Error("这份清单没有 command，当前入口只把命令交给分布式任务处理。");
+    if (program.allowNamespace && program.allowNamespace !== namespace) {
+      throw new Error(`这份程序只允许命名空间 ${program.allowNamespace}，当前是 ${namespace}。`);
+    }
     const inputs = parseRefs(req.inputs, "inputs");
     const files = parseRefs(req.files, "files");
+    requireAuthzStorage(env, files);
+    const quota = await readQuota(env, namespace).catch(() => null);
+    if (quota) {
+      const usage = await namespaceUsage(env, namespace);
+      const why = quotaExceeded(quota, usage, program.resources);
+      if (why) throw new Error(why);
+    }
+    const held = reservedNeed(await liveReservations(env, namespace));
+    if (held.cpu || held.gpu) {
+      const needCpu = program.resources?.cpu ?? 0;
+      const needGpu = program.resources?.gpu ?? 0;
+      if ((held.cpu && needCpu && needCpu < held.cpu) || (held.gpu && needGpu && needGpu < held.gpu)) {
+        throw new Error("有更大的任务正在预留机器，小任务先排队。");
+      }
+    }
+    if (req.reserveSec && program.resources) {
+      await writeReservation(env, namespace, {
+        id: `${Date.now().toString(36)}`,
+        namespace,
+        cpu: program.resources.cpu,
+        gpu: program.resources.gpu,
+        until: Date.now() + Math.min(3600, req.reserveSec) * 1000,
+      });
+    }
     const idempotencyKey = businessIdempotencyKey({
       program: program.name,
       resources: program.resources,
@@ -425,16 +535,34 @@ export function createOperator(opts: {
         throw new Error("waitSec 必须是 1 到 3600 之间的整数。");
       }
       const nodes = await knownNodes(program, !!batch || preview || program.resources !== undefined, batch?.workers);
-      const plan = planPlacement(program, nodes, idempotencyKey);
+      const nearBlocks: string[] = [];
+      if (inputs[0]) {
+        const replicas = await locateFile(env, inputs[0].bucket, inputs[0].key, namespace).catch(() => []);
+        nearBlocks.push(...replicas.map((row) => row.nodeId));
+      }
+      const plan = planPlacement(program, nodes, idempotencyKey, {}, nearBlocks);
       if (preview) {
         const count = req.count ?? 1;
         if (!Number.isSafeInteger(count) || count < 1) throw new Error("count 必须是正整数。");
+        const keys = await scanRecordKeys(env, namespace, "task/", 200).catch(() => [] as string[]);
+        const samples: number[] = [];
+        for (const key of keys.slice(-40)) {
+          const raw = await getRecord(env, namespace, key).catch(() => null);
+          if (!raw) continue;
+          const row = JSON.parse(raw) as { program?: string; durationMs?: number };
+          if (row.program === program.name && row.durationMs) samples.push(row.durationMs);
+        }
+        const estimateMs = samples.length ? Math.round(samples.reduce((a, b) => a + b, 0) / samples.length) : null;
         return {
-          program: program.name, count, shortfall: Math.max(0, count - plan.matched), ...plan,
+          program: program.name, count, shortfall: Math.max(0, count - plan.matched), ...plan, estimateMs,
         };
       }
-      if (!plan.label) throw new Error(plan.reason ?? "没有能领取任务的工人。");
-      label = plan.label;
+      if (!plan.label) {
+        if ((program.waitPolicy ?? "fail") === "wait") label = "";
+        else throw new Error(plan.reason ?? "没有能领取任务的工人。");
+      } else {
+        label = plan.label;
+      }
     } catch (err) {
       if (preview) throw err;
       await writeAudit({
@@ -495,13 +623,27 @@ export function createOperator(opts: {
         expiresSec: Number(env.MOS_FILE_URL_TTL_SEC ?? "21600") || 21600,
       })
       : {};
+    const secrets = program.secrets?.length ? await resolveSecrets(env, program.secrets) : {};
+    const traceId = newTraceId();
     const submitted = await submitTask(env, namespace, {
       idempotencyKey,
       command: program.command,
-      env: jobEnv,
-      label,
+      env: {
+        ...jobEnv,
+        ...secrets,
+        MOS_TRACE_ID: traceId,
+        ...(program.resources?.cpu ? { MOS_CPU: String(program.resources.cpu) } : {}),
+        ...(program.resources?.gpu ? { MOS_GPU: String(program.resources.gpu) } : {}),
+        ...(req.graceSec ? { MOS_GRACE_SEC: String(req.graceSec) } : {}),
+      },
+      ...(label ? { label } : {}),
       timeoutSec: program.timeoutSec,
+      priority: program.priority,
+      delaySec: program.delaySec,
+      caller: who(),
+      dependsOn: program.dependsOn,
     });
+    const submitMs = Math.max(0, Date.now() - submitStartedAt);
     const jobId = submitted.job?.id;
     if (!jobId) throw new Error("任务服务没有返回任务编号。");
     if (submitted.created === false && (
@@ -522,9 +664,20 @@ export function createOperator(opts: {
       id: jobId,
       program: program.name,
       namespace,
+      caller: who(),
+      traceId,
+      rerunOf: req.rerunOf,
+      secrets: program.secrets,
+      resources: program.resources,
+      waiting: (program.waitPolicy ?? "fail") === "wait",
+      waitUntil: program.waitSec ? Date.now() + program.waitSec * 1000 : undefined,
+      ai: (program.model || program.tools?.length || program.allowNamespace)
+        ? { model: program.model, tools: program.tools, allowNamespace: program.allowNamespace }
+        : undefined,
       inputs,
       files,
       outputs,
+      ...(submitted.created !== false ? { stages: { submitMs } } : {}),
     });
     if (!alreadySettled) {
       // stardust 已受理：记录从 submitted 推进到 scheduled。
@@ -584,6 +737,18 @@ export function createOperator(opts: {
 
   async function runSubmitBatch(req: OperateRequest) {
     const jobs = parseBatchJobs(req.jobs);
+    if (req.gang) {
+      const workers = await sharedWorkers();
+      const nodes = workers.map((worker) => nodeFromWorker(worker)).filter((node): node is Node => Boolean(node));
+      let need = 0;
+      for (const job of jobs) {
+        const program = await readProgram(path.resolve(root, job.program ?? ""));
+        const plan = planPlacement(program, nodes, job.idempotencyKey ?? program.name);
+        if (!plan.label) throw new Error(`成组调度：${plan.reason ?? "没有对得上的机器"}，一件都不开跑。`);
+        need += 1;
+        if (plan.claimable < need) throw new Error(`成组调度：同规格只有 ${plan.claimable} 台，这一组要 ${need} 件，一件都不开跑。`);
+      }
+    }
     const programs = new Map<string, Promise<Program>>();
     let storage: Promise<void> | undefined;
     let identity: Promise<void> | undefined;
@@ -647,16 +812,55 @@ export function createOperator(opts: {
     return `文件已交接。${key} 已进入分布式 S3DFS 的 ${namespace}。`;
   }
 
-  async function run(req: OperateRequest): Promise<string> {
-    const op = req.op ?? "list";
-    if (op === "list") return await runList(req);
-    if (op === "get") return await runGet(req);
-    if (op === "verify") return await runVerify(req);
-    if (op === "delete") return await runDelete(req);
-    if (op === "submit" || op === "plan") return JSON.stringify(await runSubmit(req, op === "plan"), null, 2);
-    if (op === "submit-batch") return JSON.stringify(await runSubmitBatch(req), null, 2);
-    if (op === "file") return await runFile(req);
-    throw new Error("op 只能是 plan、submit、submit-batch、get、verify、list、delete、file。");
+  async function runCron(req: OperateRequest, listOnly: boolean): Promise<string> {
+    if (listOnly) {
+      const res = await mosFetch(env, `${serviceOrigin(env, "stardust")}/v1/cron`, {
+        headers: { authorization: `Bearer ${env.STARDUST_TOKEN ?? ""}` },
+      });
+      return await res.text();
+    }
+    if (!req.program) throw new Error("cron 需要 program。");
+    const program = await readProgram(path.resolve(root, req.program));
+    const intervalSec = req.intervalSec ?? program.intervalSec ?? 60;
+    const res = await mosFetch(env, `${serviceOrigin(env, "stardust")}/v1/cron`, {
+      method: "POST",
+      headers: { "content-type": "application/json", authorization: `Bearer ${env.STARDUST_TOKEN ?? ""}` },
+      body: JSON.stringify({ id: req.cronId, intervalSec, command: program.command }),
+    });
+    const text = await res.text();
+    if (!res.ok) throw new Error(text || "周期任务没有写进去");
+    await writeAudit({ action: "task.cron", target: req.program, ok: true, detail: { intervalSec } });
+    return text;
+  }
+
+  async function run(req: OperateRequest, as?: { caller?: string }): Promise<string> {
+    const caller = as?.caller?.trim() || defaultCaller;
+    return await callers.run(caller, async () => {
+      const op = req.op ?? "list";
+      const asked = req.namespace?.trim();
+      if (authzEnabled(env) && asked && asked !== namespace) {
+        const message = `${who()} 不能查看命名空间 ${asked}，这台入口只服务 ${namespace}。`;
+        await writeAudit({ action: `authz.${op}`, target: asked, ok: false, error: message, detail: { caller: who() } });
+        throw new GrantDenied(message);
+      }
+      try {
+        await requireGrant(env, { subject: who(), namespace, need: roleForOp(op) });
+      } catch (err) {
+        if (err instanceof GrantDenied) {
+          await writeAudit({ action: `authz.${op}`, target: namespace, ok: false, error: err.message, detail: { caller: who() } });
+        }
+        throw err;
+      }
+      if (op === "list") return await runList(req);
+      if (op === "get") return await runGet(req);
+      if (op === "verify") return await runVerify(req);
+      if (op === "delete") return await runDelete(req);
+      if (op === "submit" || op === "plan") return JSON.stringify(await runSubmit(req, op === "plan"), null, 2);
+      if (op === "submit-batch") return JSON.stringify(await runSubmitBatch(req), null, 2);
+      if (op === "file") return await runFile(req);
+      if (op === "cron" || op === "cron-list") return await runCron(req, op === "cron-list");
+      throw new Error("op 只能是 plan、submit、submit-batch、get、verify、list、delete、file、cron、cron-list。");
+    });
   }
 
   return { run, audit: writeAudit };

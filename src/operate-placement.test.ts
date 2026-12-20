@@ -25,7 +25,17 @@ async function cluster(size = 20) {
   const records = new Map<string, TaskRecord>();
   const submissions: { label: string; timeoutSec: number; idempotencyKey: string }[] = [];
   const existing = new Map<string, { label: string; timeoutSec: number; id?: string }>();
-  const job = { id: "j", status: "queued", exitCode: null as number | null };
+  const job = {
+    id: "j",
+    status: "queued",
+    exitCode: null as number | null,
+    createdAt: null as string | null,
+    claimedAt: null as string | null,
+    executionStartedAt: null as string | null,
+    executionFinishedAt: null as string | null,
+    finishedAt: null as string | null,
+    updatedAt: null as string | null,
+  };
   const failedSubmissions = new Set<string>();
   const failedRecords = new Set<string>();
   const hold = { submit: undefined as { entered: () => void; pause: Promise<void> } | undefined };
@@ -307,3 +317,41 @@ test("客户端停止等待时仍返回运行中的任务，之后可以补核",
   c.job.exitCode = 0;
   expect((await c.operate({ op: "verify", id: "j" })).verified).toBe(true);
 }, 15000);
+
+test("提交并核实后记录六个阶段的耗时和追踪编号", async () => {
+  await using c = await cluster();
+  Object.assign(c.job, {
+    status: "succeeded",
+    exitCode: 0,
+    createdAt: "2026-01-01T00:00:00.000Z",
+    claimedAt: "2026-01-01T00:00:02.000Z",
+    executionStartedAt: "2026-01-01T00:00:02.500Z",
+    executionFinishedAt: "2026-01-01T00:00:05.000Z",
+    finishedAt: "2026-01-01T00:00:08.000Z",
+    updatedAt: "2026-01-01T00:00:08.000Z",
+  });
+  const result = await c.operate({ op: "submit", wait: true, waitSec: 1 });
+  const record = c.records.get(`task/${result.job.id}`);
+  expect(record?.traceId).toMatch(/^tr_/);
+  expect(record?.stages).toMatchObject({ queueMs: 2000, claimMs: 500, runMs: 2500, uploadMs: 3000 });
+  expect(record?.stages?.submitMs).toBeGreaterThanOrEqual(0);
+  expect(record?.stages?.verifyMs).toBeGreaterThanOrEqual(0);
+});
+
+test("失败任务也留下能定位慢阶段的耗时", async () => {
+  await using c = await cluster();
+  Object.assign(c.job, {
+    status: "failed",
+    exitCode: 1,
+    createdAt: "2026-01-01T00:00:00.000Z",
+    claimedAt: "2026-01-01T00:00:02.000Z",
+    executionStartedAt: "2026-01-01T00:00:02.500Z",
+    executionFinishedAt: "2026-01-01T00:00:05.000Z",
+    finishedAt: "2026-01-01T00:00:08.000Z",
+    updatedAt: "2026-01-01T00:00:08.000Z",
+  });
+  await expect(c.operate({ op: "submit", wait: true, waitSec: 1 })).rejects.toThrow(/没有成功/);
+  const record = c.records.get("task/j");
+  expect(record?.stages).toMatchObject({ queueMs: 2000, claimMs: 500, runMs: 2500, uploadMs: 3000 });
+  expect(record?.stages?.verifyMs).toBeUndefined();
+});

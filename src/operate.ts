@@ -13,7 +13,8 @@ try {
   const { env, namespace } = await openClient(root);
   const raw = ((await readStdin()).trim() || process.env.NEO_TOOL_ARGS || "").trim();
   const req = (raw ? JSON.parse(raw) : {}) as OperateRequest;
-  console.log(await createOperator({ root, env, namespace }).run(req));
+  const caller = env.MOS_CALLER?.trim() || process.env.MOS_CALLER?.trim() || process.env.MOS_ACTOR || "neo";
+  console.log(await createOperator({ root, env, namespace, caller }).run(req));
 } catch (err) {
   console.error(err instanceof Error ? err.message : String(err));
   process.exit(2);

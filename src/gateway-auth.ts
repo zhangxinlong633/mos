@@ -12,9 +12,10 @@ export function gatewayAllowed(input: {
 }): boolean {
   if (!input.token) return true;
   if (input.method === "OPTIONS") return true;
-  if (input.method === "GET" && (input.pathname === "/" || input.pathname === "" || input.pathname === "/health" || input.pathname === "/api/status")) {
+  if (input.method === "GET" && (input.pathname === "/" || input.pathname === "" || input.pathname === "/health" || input.pathname === "/api/status" || input.pathname === "/metrics")) {
     return true;
   }
+  if (input.method === "POST" && input.pathname === "/api/login") return true;
   return bearerMatches(input.authorization, input.token);
 }
 

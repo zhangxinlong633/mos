@@ -18,6 +18,8 @@ export type AuditEntry = {
   detail?: Record<string, unknown>;
   error?: string;
   key?: string;
+  prev?: string;
+  digest?: string;
 };
 
 export type AuditEntryInput = {

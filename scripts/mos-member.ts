@@ -9,10 +9,12 @@
  *       bun scripts/mos-member.ts labels               按核定容量输出本机工人该声明的标签（up.sh 调用）
  *       bun scripts/mos-member.ts renew                给快过期的在册成员重签凭证和 TLS 证书
  *       bun scripts/mos-member.ts ca                   生成集群 CA，打印要写进 MOS_NODE_CA 的公钥
+ *       bun scripts/mos-member.ts join-token           生成一次性加入令牌，持有它的机器领证时自动批准
  *       bun scripts/mos-member.ts watch [秒]            按版本号增量拉取，有变化就打印
  */
 import { spawnSync } from "node:child_process";
-import { readFileSync } from "node:fs";
+import { createHash, randomBytes } from "node:crypto";
+import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { arch, hostname, platform } from "node:os";
 import { resolve } from "node:path";
 import { getNodeCredential, getRecord, openClient, putNodeCredential, putRecord, revokeNode } from "../src/client.ts";
@@ -53,9 +55,10 @@ import {
   type NodeCredential,
 } from "../src/node-credential.ts";
 import { localNodeId } from "../src/node-identity.ts";
+import { requireGrant } from "../src/grant.ts";
 
 const root = resolve(import.meta.dir, "..");
-const { env } = await openClient(root);
+const { env, namespace } = await openClient(root);
 const store = memberStore(env);
 const [command = "list", ...args] = process.argv.slice(2);
 const self = localNodeId(env);
@@ -204,6 +207,7 @@ async function join(): Promise<void> {
       reportedCapacity: hostCapacity(process.env),
       extraLabels: (process.env.STARDUST_LABELS ?? "").split(",").map((l) => l.trim()).filter((l) => l && !l.startsWith("mos.")),
       ...(vars.MOS_ZONE ? { zone: vars.MOS_ZONE } : {}),
+      ...(vars.MOS_RACK ? { rack: vars.MOS_RACK } : {}),
       approved,
       now: Date.now(),
     }),
@@ -336,6 +340,10 @@ async function labels(): Promise<void> {
   console.log(workerLabels(node).join(","));
 }
 
+function randomToken(): string {
+  return randomBytes(18).toString("base64url");
+}
+
 function ca(): void {
   const file = caKeyFile(root, env);
   const key = loadOrCreateKey(file);
@@ -359,6 +367,14 @@ async function watch(seconds: number): Promise<void> {
 }
 
 try {
+  const opsCommands = new Set(["approve", "drain", "activate", "retire", "capacity", "renew"]);
+  if (opsCommands.has(command)) {
+    await requireGrant(env, {
+      subject: env.MOS_CALLER?.trim() || actor,
+      namespace,
+      need: "ops",
+    });
+  }
   if (command === "list") {
     const table = await readMemberTable(store);
     if (args.includes("--json")) console.log(JSON.stringify(table, null, 2));
@@ -373,6 +389,14 @@ try {
     await labels();
   } else if (command === "renew") {
     await renew();
+  } else if (command === "join-token") {
+    requireCa();
+    const token = randomToken();
+    const hash = createHash("sha256").update(token).digest("hex");
+    mkdirSync(resolve(root, "var/run"), { recursive: true });
+    writeFileSync(resolve(root, "var/run/join-token.hash"), hash);
+    console.log("把下面这一行写进要加入的机器的 config/system.local.env，然后 up。用过一次后重新 join-token 作废旧的。");
+    console.log(`MOS_JOIN_TOKEN=${token}`);
   } else if (command === "ca") {
     ca();
   } else if (command in STATUS_COMMANDS) {
@@ -380,7 +404,7 @@ try {
   } else if (command === "watch") {
     await watch(Number(args[0] ?? 2));
   } else {
-    throw new Error(`不认识的命令 ${command}。可用：list、join、credential、approve、drain、activate、retire、capacity、labels、renew、ca、watch`);
+    throw new Error(`不认识的命令 ${command}。可用：list、join、credential、approve、drain、activate、retire、capacity、labels、renew、ca、join-token、watch`);
   }
 } catch (err) {
   console.error(err instanceof Error ? err.message : String(err));

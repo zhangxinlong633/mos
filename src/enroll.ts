@@ -6,8 +6,8 @@
  *   GET  /cert/<编号>  这台机器的 TLS 证书，还没签时 404
  * 这个口上只有公开数据：证书、CA 证书。请求要用节点私钥签名，成员表里已有的公钥不能被换掉。
  */
-import { createPublicKey, sign, verify, type KeyObject } from "node:crypto";
-import { changeMember, decideJoin, MemberConflictError, type JoinInput, type Member, type VersionedStore } from "./membership.ts";
+import { createHash, createPublicKey, sign, verify, type KeyObject } from "node:crypto";
+import { changeMember, decideJoin, decideStatus, MemberConflictError, type JoinInput, type Member, type VersionedStore } from "./membership.ts";
 import { issueTlsCertificate, memberTlsHosts, tlsCertKey, tlsNeedsRenewal, TLS_CA_KEY, caCertificate } from "./node-tls.ts";
 
 type Env = Record<string, string | undefined>;
@@ -27,7 +27,7 @@ export type EnrollRequest = {
   at: number;
 };
 
-export type SignedEnroll = { payload: string; signature: string };
+export type SignedEnroll = { payload: string; signature: string; token?: string };
 
 const SKEW_MS = 5 * 60_000;
 const MAX_BODY = 64 * 1024;
@@ -67,6 +67,8 @@ export type EnrollDeps = {
   putText(key: string, body: string): Promise<void>;
   /** 本机持有集群 CA 时给已在册的成员直接签证书；其余等 mos-member approve。 */
   ca: KeyObject | null;
+  /** 一次性加入令牌的 sha256。对上就自动批准。 */
+  joinTokenHash?: string | null | (() => string | null);
   caPublicKey: string;
   days: number;
   now?: () => number;
@@ -105,9 +107,16 @@ export function enrollHandler(deps: EnrollDeps): (req: Request) => Promise<Respo
       if (req.method === "POST" && url.pathname === "/join") {
         const raw = await req.text();
         if (raw.length > MAX_BODY) return text(413, "请求太大");
-        const request = verifyEnroll(JSON.parse(raw) as SignedEnroll, now());
+        const signed = JSON.parse(raw) as SignedEnroll;
+        const request = verifyEnroll(signed, now());
         const change = await changeMember(deps.store, request.id, (cur) => decideEnroll(cur, request, now()));
-        const member = change.member!;
+        let member = change.member!;
+        const token = typeof signed.token === "string" ? signed.token.trim() : "";
+        const expectHash = typeof deps.joinTokenHash === "function" ? deps.joinTokenHash() : deps.joinTokenHash;
+        if (expectHash && token && createHash("sha256").update(token).digest("hex") === expectHash && member.status === "pending") {
+          const approved = await changeMember(deps.store, request.id, (cur) => decideStatus(cur, request.id, "active"));
+          member = approved.member!;
+        }
         let issued = false;
         if (deps.ca) issued = await issueMemberTls(deps, deps.ca, member, now());
         if (change.changed || issued) deps.log?.(`领证：${request.id} ${member.status}${issued ? "，已签 TLS 证书" : ""}`);

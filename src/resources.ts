@@ -1,3 +1,4 @@
+import { spawnSync } from "node:child_process";
 import { availableParallelism, totalmem } from "node:os";
 
 /** 工人声明的单机容量，不代表此刻空闲或已经预留的资源。 */
@@ -37,6 +38,23 @@ export function hostCapacity(env = process.env): Capacity {
   return {
     cpu: limit("MOS_CPU", availableParallelism()),
     memoryMiB: limit("MOS_MEMORY_MIB", Math.floor(totalmem() / 1048576)),
-    gpu: limit("MOS_GPU"),
+    gpu: gpuLimit(env.MOS_GPU, detectGpu()),
   };
+}
+
+function gpuLimit(raw: string | undefined, detected: number): number {
+  if (raw === undefined) return detected;
+  const n = Number(raw);
+  if (!/^\d+$/.test(raw) || !Number.isSafeInteger(n) || n > detected) {
+    throw new Error(`MOS_GPU 需要 0 到 ${detected} 之间的整数。`);
+  }
+  return n;
+}
+
+/** 本机实际能看到的 GPU 数。看不到就是 0，环境变量不能报得比这更大。 */
+export function detectGpu(): number {
+  const run = (cmd: string, args: string[]) => spawnSync(cmd, args, { encoding: "utf8", timeout: 2000 });
+  const smi = run("nvidia-smi", ["-L"]);
+  if (smi.status === 0) return smi.stdout.split("\n").filter((line) => line.startsWith("GPU ")).length;
+  return 0;
 }

@@ -145,6 +145,7 @@ export function presignS3Url(input: {
   credentials: S3Credentials;
   expiresSec?: number;
   now?: Date;
+  headers?: Record<string, string>;
 }): string {
   const now = input.now ?? new Date();
   const amzDate = toAmzDate(now);
@@ -152,18 +153,23 @@ export function presignS3Url(input: {
   const scope = `${amzDate.slice(0, 8)}/${input.credentials.region}/s3/aws4_request`;
   const url = new URL(input.url.toString());
   const query = new URLSearchParams(url.searchParams);
+  const headers: Record<string, string> = { host: url.host };
+  for (const [name, value] of Object.entries(input.headers ?? {})) {
+    headers[name.toLowerCase()] = value;
+  }
+  const signedNames = Object.keys(headers).sort();
   query.set("X-Amz-Algorithm", "AWS4-HMAC-SHA256");
   query.set("X-Amz-Credential", `${input.credentials.accessKey}/${scope}`);
   query.set("X-Amz-Date", amzDate);
   query.set("X-Amz-Expires", String(expiresSec));
-  query.set("X-Amz-SignedHeaders", "host");
+  query.set("X-Amz-SignedHeaders", signedNames.join(";"));
   url.search = query.toString();
   const payloadHash = "UNSIGNED-PAYLOAD";
   const signature = signatureFor({
     method: input.method,
     url,
-    headers: { host: url.host },
-    signedNames: ["host"],
+    headers,
+    signedNames,
     payloadHash,
     amzDate,
     scope,

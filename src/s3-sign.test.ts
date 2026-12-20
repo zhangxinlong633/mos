@@ -55,4 +55,26 @@ describe("presignS3Url", () => {
     expect(url.searchParams.get("X-Amz-SignedHeaders")).toBe("host");
     expect(url.searchParams.get("X-Amz-Signature")).toMatch(/^[0-9a-f]{64}$/);
   });
+
+  test("换一个对象键，签名就对不上", () => {
+    const signed = presignS3Url({
+      method: "PUT",
+      url: new URL("http://127.0.0.1:9000/files/out.txt"),
+      credentials,
+      now,
+      headers: { "x-s3dfs-namespace": "mos" },
+    });
+    const other = new URL(signed);
+    other.pathname = "/files/secret.txt";
+    expect(other.searchParams.get("X-Amz-Signature")).toBe(new URL(signed).searchParams.get("X-Amz-Signature"));
+    expect(new URL(signed).pathname).toBe("/files/out.txt");
+    const resigned = presignS3Url({
+      method: "PUT",
+      url: new URL("http://127.0.0.1:9000/files/secret.txt"),
+      credentials,
+      now,
+      headers: { "x-s3dfs-namespace": "mos" },
+    });
+    expect(new URL(resigned).searchParams.get("X-Amz-Signature")).not.toBe(new URL(signed).searchParams.get("X-Amz-Signature"));
+  });
 });

@@ -29,6 +29,13 @@ import { foldStardustStatus, type MosTaskState } from "../src/task-state.ts";
 import { gatewayAllowed } from "../src/gateway-auth.ts";
 import { parseBatchJobs } from "../src/submit-batch.ts";
 import { createOperator, type OperateRequest } from "../src/operator.ts";
+import { authzEnabled, GrantDenied, requireGrant, type GrantRole } from "../src/grant.ts";
+import { loginEnabled, readSession, sessionFromRequest, signSession, verifyPassword } from "../src/login.ts";
+import { renderMetrics } from "../src/metrics.ts";
+import { healthPlan } from "../src/health-plan.ts";
+import { searchTaskLogs } from "../src/logs.ts";
+import { capacityOverview } from "../src/capacity.ts";
+import { listWorkers } from "../src/client.ts";
 import { createGatewayLimiter, gatewayCaller } from "../src/gateway-limit.ts";
 import { mosFetch, mosScheme, mosTls } from "../src/tls-fetch.ts";
 
@@ -52,7 +59,13 @@ const neoConfig = process.env.MOS_NEO_CONFIG?.trim()
 const recentUploads: { bucket: string; key: string; bytes: number; at: string; mime?: string; name?: string }[] = [];
 const gatewayStartedAt = Date.now();
 const gatewayToken = env.MOS_GATEWAY_TOKEN?.trim() ?? "";
-const operator = createOperator({ root, env, namespace, actor: process.env.MOS_ACTOR || "console" });
+const operator = createOperator({
+  root,
+  env,
+  namespace,
+  actor: process.env.MOS_ACTOR || "console",
+  caller: env.MOS_CALLER || process.env.MOS_CALLER || process.env.MOS_ACTOR || "console",
+});
 const limiter = createGatewayLimiter({
   ratePerSec: Number(env.MOS_GATEWAY_RATE ?? "200") || 200,
   burst: Number(env.MOS_GATEWAY_BURST ?? "1000") || 1000,
@@ -376,6 +389,8 @@ type TaskView = {
   verified?: boolean;
   verifyReasons?: string[];
   durationMs?: number;
+  stages?: TaskRecord["stages"];
+  traceId?: string;
 };
 
 function runtimePhrase(status: string | undefined): string {
@@ -439,6 +454,8 @@ async function enrichTask(
     verified,
     ...(rec?.verifyReasons?.length ? { verifyReasons: rec.verifyReasons } : {}),
     ...(rec?.durationMs !== undefined ? { durationMs: rec.durationMs } : {}),
+    ...(rec?.stages ? { stages: rec.stages } : {}),
+    ...(rec?.traceId ? { traceId: rec.traceId } : {}),
     program,
     programPath,
     ui: publicUi(rec?.ui ?? base.ui, reqHost),
@@ -538,7 +555,7 @@ async function buildNodes() {
 
 async function submitProgram(
   programPath: string,
-  opts?: { idempotencyKey?: string; inputs?: FileRef[]; files?: FileRef[]; wait?: boolean },
+  opts?: { idempotencyKey?: string; inputs?: FileRef[]; files?: FileRef[]; wait?: boolean; caller?: string },
 ): Promise<{ ok: boolean; status: number; body: unknown }> {
   const abs = path.resolve(root, programPath);
   if (!(await Bun.file(abs).exists())) {
@@ -583,21 +600,28 @@ async function submitProgram(
     inputs: opts?.inputs,
     files: opts?.files,
     ...(opts?.wait ? { wait: true } : {}),
-  });
+  }, opts?.caller);
 }
 
-async function callOperate(payload: OperateRequest): Promise<{ ok: boolean; status: number; body: unknown }> {
+async function callOperate(payload: OperateRequest, caller?: string): Promise<{ ok: boolean; status: number; body: unknown }> {
   let text: string;
   try {
-    text = (await operator.run(payload)).trim();
+    text = (await operator.run(payload, caller ? { caller } : undefined)).trim();
   } catch (err) {
-    return { ok: false, status: 502, body: { error: err instanceof Error ? err.message : String(err) } };
+    const status = err instanceof GrantDenied ? 403 : 502;
+    return { ok: false, status, body: { error: err instanceof Error ? err.message : String(err) } };
   }
   try {
     return { ok: true, status: 200, body: JSON.parse(text) };
   } catch {
     return { ok: true, status: 200, body: { message: text } };
   }
+}
+
+function requestCaller(req: Request): string {
+  const named = req.headers.get("x-mos-caller")?.trim();
+  if (named) return named.slice(0, 64);
+  return (env.MOS_CALLER || process.env.MOS_CALLER || process.env.MOS_ACTOR || "console").trim();
 }
 
 function tooBusy(reason: string, retryAfterSec: number): Response {
@@ -726,7 +750,14 @@ async function getTaskDetail(id: string, reqHost: string) {
   };
 }
 
-async function deleteTask(id: string) {
+async function deleteTask(id: string, caller?: string) {
+  if (authzEnabled(env) && caller) {
+    const rec = await readTaskRecord(id);
+    const role = await requireGrant(env, { subject: caller, namespace, need: "submit" });
+    if (role === "submit" && rec?.caller !== caller) {
+      throw new GrantDenied(`${caller} 只能取消自己提交的任务。`);
+    }
+  }
   let cancelled: unknown = null;
   let cancelError: string | null = null;
   if (!id.startsWith("gui_") && !id.startsWith("waiting-")) {
@@ -1051,7 +1082,7 @@ const server = Bun.serve({
         headers: {
           "access-control-allow-origin": "*",
           "access-control-allow-methods": "GET,POST,PUT,DELETE,OPTIONS",
-          "access-control-allow-headers": "content-type,authorization",
+          "access-control-allow-headers": "content-type,authorization,x-mos-caller",
         },
       });
     }
@@ -1068,6 +1099,52 @@ const server = Bun.serve({
 
       if (req.method === "GET" && url.pathname === "/health") {
         return json({ ok: true, service: "mos-gateway" });
+      }
+      if (url.pathname === "/metrics" && req.method === "GET") {
+        const listed = await listTasks(env, namespace).catch(() => ({ jobs: [] as { status?: string }[] })) as { jobs?: { status?: string }[] };
+        const jobs = listed.jobs ?? [];
+        const workers = await listWorkers(env).catch(() => []);
+        const disk = await s3dfsHealth(env);
+        const body = (disk.body && typeof disk.body === "object") ? disk.body as { replicaShort?: number; liveBlocks?: number } : {};
+        return new Response(renderMetrics({
+          queueDepth: jobs.filter((job) => job.status === "queued").length,
+          running: jobs.filter((job) => job.status === "running").length,
+          succeeded: jobs.filter((job) => job.status === "succeeded").length,
+          failed: jobs.filter((job) => job.status === "failed").length,
+          workersAlive: workers.filter((row) => !row.stale && !row.late).length,
+          workersBusy: workers.filter((row) => !row.stale && (row.slots ?? 0) > 0 && (row.active ?? 0) >= (row.slots ?? 0)).length,
+          storageOk: disk.ok,
+          replicaShort: Number(body.replicaShort ?? 0),
+        }), { headers: { "content-type": "text/plain; version=0.0.4; charset=utf-8" } });
+      }
+      if (url.pathname === "/api/login" && req.method === "POST") {
+        const body = await req.json() as { name?: string; password?: string };
+        if (!body.name || !body.password) return json({ error: "需要 name 和 password" }, 400);
+        if (!(await verifyPassword(env, body.name, body.password))) return json({ error: "用户名或密码不对" }, 401);
+        const token = signSession(env, body.name);
+        const response = json({ ok: true, name: body.name, session: token });
+        response.headers.append("set-cookie", `mos_session=${encodeURIComponent(token)}; Path=/; HttpOnly; SameSite=Lax`);
+        return response;
+      }
+
+      const session = loginEnabled(env) ? readSession(env, sessionFromRequest(req)) : null;
+      if (loginEnabled(env) && !session && url.pathname !== "/api/status") {
+        return json({ error: "需要登录" }, 401);
+      }
+      const caller = session?.name || requestCaller(req);
+      if (authzEnabled(env) && url.pathname.startsWith("/api/")) {
+        const need: GrantRole = url.pathname === "/api/audit" || url.pathname === "/api/verify"
+          ? "ops"
+          : req.method === "GET" ? "read" : "submit";
+        try {
+          await requireGrant(env, { subject: caller, namespace, need });
+        } catch (err) {
+          if (err instanceof GrantDenied) {
+            await operator.audit({ action: "authz.gateway", target: url.pathname, ok: false, error: err.message });
+            return json({ error: err.message }, 403);
+          }
+          throw err;
+        }
       }
 
       const workbench = await handleWorkbench(req, url, {
@@ -1086,10 +1163,82 @@ const server = Bun.serve({
       if (url.pathname === "/api/status") {
         return json(await buildStatus());
       }
+      if (url.pathname === "/api/logs" && req.method === "GET") {
+        const listed = await listTasks(env, namespace) as { jobs?: { id?: string }[] };
+        const ids = (listed.jobs ?? []).map((job) => job.id).filter((id): id is string => Boolean(id)).slice(0, 40);
+        const q = url.searchParams.get("q") ?? "";
+        const job = url.searchParams.get("job");
+        return json({ hits: await searchTaskLogs(env, job ? [job] : ids, q) });
+      }
+      if (url.pathname === "/api/capacity" && req.method === "GET") {
+        const workers = await listWorkers(env).catch(() => []);
+        return json({ specs: capacityOverview(workers) });
+      }
+      if (url.pathname === "/api/callback-dead" && req.method === "GET") {
+        const res = await mosFetch(env, `${serviceOrigin(env, "stardust")}/v1/callback-dead`, {
+          headers: { authorization: `Bearer ${env.STARDUST_TOKEN ?? ""}` },
+        });
+        return json(await res.json(), res.status);
+      }
+      const deadResend = url.pathname.match(/^\/api\/callback-dead\/([^/]+)\/resend$/);
+      if (deadResend && req.method === "POST") {
+        const res = await mosFetch(env, `${serviceOrigin(env, "stardust")}/v1/callback-dead/${encodeURIComponent(deadResend[1] ?? "")}/resend`, {
+          method: "POST",
+          headers: { authorization: `Bearer ${env.STARDUST_TOKEN ?? ""}` },
+        });
+        return json(await res.json(), res.status);
+      }
+      if (url.pathname === "/api/logs/follow" && req.method === "GET") {
+        const id = url.searchParams.get("job") ?? "";
+        if (!id) return json({ error: "需要 job" }, 400);
+        const stream = new ReadableStream({
+          async start(controller) {
+            const encoder = new TextEncoder();
+            let last = "";
+            for (let i = 0; i < 120; i += 1) {
+              const text = await getTaskLog(env, id).catch(() => "");
+              if (text !== last) {
+                controller.enqueue(encoder.encode(`data: ${JSON.stringify({ text })}\n\n`));
+                last = text;
+              }
+              await Bun.sleep(1000);
+            }
+            controller.close();
+          },
+        });
+        return new Response(stream, { headers: { "content-type": "text/event-stream", "cache-control": "no-store" } });
+      }
+      if (url.pathname === "/api/scale" && req.method === "GET") {
+        const workers = await listWorkers(env).catch(() => []);
+        const listed = await listTasks(env, namespace).catch(() => ({ jobs: [] })) as { jobs?: { status?: string; label?: string | null }[] };
+        const queued: Record<string, number> = {};
+        for (const job of listed.jobs ?? []) {
+          if (job.status !== "queued") continue;
+          const label = job.label || "普通";
+          queued[label] = (queued[label] ?? 0) + 1;
+        }
+        return json({ specs: capacityOverview(workers, queued) });
+      }
+      if (url.pathname === "/api/health-plan") {
+        const status = await buildStatus() as { planes?: { title?: string; ok?: boolean }[]; tasks?: { failed?: number } };
+        const plane = (title: string) => status.planes?.find((row) => row.title === title)?.ok !== false;
+        return json(healthPlan({
+          recordOk: plane("分布式KVDB"),
+          storageOk: plane("分布式FS"),
+          taskOk: plane("分布式任务"),
+          queueOk: plane("分布式任务"),
+          verifyFailed: status.tasks?.failed,
+        }));
+      }
       if (url.pathname === "/api/storage") {
         return json(await buildStorage());
       }
       if (url.pathname === "/api/audit" && req.method === "GET") {
+        await requireGrant(env, {
+          subject: env.MOS_CALLER || process.env.MOS_CALLER || process.env.MOS_ACTOR || "console",
+          namespace,
+          need: "ops",
+        });
         return json(await buildAudit(Number(url.searchParams.get("limit") ?? "50") || 50));
       }
       if (url.pathname === "/api/nodes" && req.method === "GET") {
@@ -1101,7 +1250,7 @@ const server = Bun.serve({
       if (url.pathname === "/api/verify" && req.method === "POST") {
         const body = await req.json() as { id?: string };
         if (!body.id) return json({ error: "需要 id" }, 400);
-        const result = await callOperate({ op: "verify", id: body.id });
+        const result = await callOperate({ op: "verify", id: body.id }, caller);
         return json(result.body, result.status);
       }
       if (url.pathname === "/api/submit-batch" && req.method === "POST") {
@@ -1115,7 +1264,7 @@ const server = Bun.serve({
         const slot = limiter.take(gatewayCaller(req.headers, srv.requestIP(req)?.address), jobs.length);
         if (!slot.ok) return tooBusy(slot.reason, slot.retryAfterSec);
         try {
-          const result = await callOperate({ op: "submit-batch", jobs });
+          const result = await callOperate({ op: "submit-batch", jobs }, caller);
           return json(result.body, result.status);
         } finally {
           slot.release();
@@ -1126,7 +1275,7 @@ const server = Bun.serve({
         if (!body.program) return json({ error: "需要 program" }, 400);
         const slot = limiter.take(gatewayCaller(req.headers, srv.requestIP(req)?.address), 1);
         if (!slot.ok) return tooBusy(slot.reason, slot.retryAfterSec);
-        const result = await submitProgram(body.program, body).finally(slot.release);
+        const result = await submitProgram(body.program, { ...body, caller }).finally(slot.release);
         if (result.ok && result.body && typeof result.body === "object" && result.body !== null) {
           const payload = result.body as { ui?: { kind?: string; url?: string; note?: string } };
           if (payload.ui) payload.ui = publicUi(payload.ui, reqHost);
@@ -1287,6 +1436,7 @@ const server = Bun.serve({
             idempotencyKey: `rerun:${id}:${Date.now().toString(36)}`,
             inputs: detail.inputs,
             files: detail.files,
+            caller,
           });
           if (result.ok && result.body && typeof result.body === "object" && result.body !== null) {
             const payload = result.body as { ui?: { kind?: string; url?: string; note?: string } };
@@ -1313,7 +1463,7 @@ const server = Bun.serve({
           }
         }
         if (req.method === "DELETE") {
-          return json(await deleteTask(id));
+          return json(await deleteTask(id, caller));
         }
       }
 
@@ -1340,7 +1490,7 @@ const server = Bun.serve({
       }
       return json({ error: "没有这条路" }, 404);
     } catch (err) {
-      return json({ error: err instanceof Error ? err.message : String(err) }, 500);
+      return json({ error: err instanceof Error ? err.message : String(err) }, err instanceof GrantDenied ? 403 : 500);
     }
   },
 });

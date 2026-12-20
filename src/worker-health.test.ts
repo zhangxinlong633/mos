@@ -51,6 +51,14 @@ describe("工人汇总", () => {
     expect(summarizeWorkers([{ id: "old" }]).skewed).toEqual([]);
   });
 
+  test("心跳迟到和离线分开", () => {
+    const summary = summarizeWorkers([
+      { id: "late", late: true, stale: false },
+      { id: "gone", stale: true },
+    ]);
+    expect(summary).toMatchObject({ late: 1, offline: 1, online: 0 });
+  });
+
   test("心跳没通过节点认证的算离线，并带上原因", () => {
     const summary = summarizeWorkers([
       { id: "ok" },

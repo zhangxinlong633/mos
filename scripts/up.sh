@@ -33,7 +33,7 @@ if [ "${MOS_TLS:-0}" = 1 ]; then
 fi
 LAYOUT="$(bun "$ROOT/scripts/cluster-env.ts")"
 eval "$LAYOUT"
-MOS_WORKER_LABELS="$(WASM="${WASM:-0}" bun "$ROOT/scripts/worker-labels.ts")"
+MOS_WORKER_LABELS="$(WASM="${WASM:-0}" S3DFS_BLOCK_NODE_ID="${MOS_BLOCK_NODE_ID:-block1}" bun "$ROOT/scripts/worker-labels.ts")"
 
 mkdir -p "$ROOT/var/log" "$ROOT/$RECORD_DIR" "$ROOT/$S3DFS_INDEX_DIR" "$ROOT/$S3DFS_BLOCK_DIR" "$ROOT/var/run"
 if [ -f "$ROOT/var/run/up.pid" ]; then
@@ -192,6 +192,9 @@ PEERS_FILE=""
 if [ "$MOS_MODE" = mesh ]; then
   PEERS_FILE="$ROOT/var/run/queue-peers"
   printf '%s\n' "$QUEUE_PEERS" >"$PEERS_FILE"
+fi
+# 组网要跟着成员表改队列对端。开了 TLS 时，固定成员和单机也要开领证口，并自动续签。
+if [ "$MOS_MODE" = mesh ] || [ "$SCHEME" = https ]; then
   (
     export STARDUST_QUEUE_PEERS_FILE="$PEERS_FILE"
     export MOS_STRICT_LAYOUT="$MOS_STRICT_LAYOUT"
@@ -216,6 +219,9 @@ fi
   export STARDUST_QUEUE_HOST="$MOS_QUEUE_BIND"
   export STARDUST_QUEUE_PORT="$STARDUST_QUEUE_PORT"
   export STARDUST_LABELS="${STARDUST_LABELS:+$STARDUST_LABELS,}$MOS_WORKER_LABELS"
+  export STARDUST_APPROVED_LABELS="$MOS_WORKER_LABELS"
+  export S3DFS_BLOCK_NODE_ID="${MOS_BLOCK_NODE_ID:-block1}"
+  export STARDUST_NAMESPACE="${MOS_NAMESPACE:-mos}"
   export STARDUST_NODE_CA="${MOS_NODE_CA:-}"
   export STARDUST_NODE_KEY_FILE="$NODE_KEY_FILE"
   export STARDUST_TLS_CERT="$TLS_CERT" STARDUST_TLS_KEY="$TLS_KEY" STARDUST_TLS_CA="$TLS_CA"

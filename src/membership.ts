@@ -46,6 +46,8 @@ export type Member = {
   extraLabels?: string[];
   /** 故障域（机架、机房），s3dfs 按它把副本分开放。没有时按编号算。 */
   zone?: string;
+  /** 机架。没有时按 zone 算。 */
+  rack?: string;
   joinedAt: number;
   status: MemberStatus;
   updatedAt: number;
@@ -231,6 +233,7 @@ export type JoinInput = {
   reportedCapacity?: Capacity;
   extraLabels?: string[];
   zone?: string;
+  rack?: string;
   /** 已获批准（比如写在 MOS_CLUSTER 里）的机器直接在册，否则待批。 */
   approved: boolean;
   now: number;
@@ -254,6 +257,7 @@ export function decideJoin(current: Member | null, input: JoinInput): Omit<Membe
     ...(input.reportedCapacity ? { reportedCapacity: input.reportedCapacity } : {}),
     ...(input.extraLabels?.length ? { extraLabels: [...input.extraLabels].sort() } : {}),
     ...(input.zone ? { zone: input.zone } : {}),
+    ...(input.rack ? { rack: input.rack } : {}),
   };
   const firstCapacity = input.reportedCapacity ? { capacity: input.reportedCapacity } : {};
   const startStatus: MemberStatus = input.approved ? "active" : "pending";
@@ -273,6 +277,7 @@ export function decideJoin(current: Member | null, input: JoinInput): Omit<Membe
     JSON.stringify(current.reportedCapacity) === JSON.stringify(fresh.reportedCapacity) &&
     JSON.stringify(current.extraLabels) === JSON.stringify(fresh.extraLabels) &&
     current.zone === fresh.zone &&
+    current.rack === fresh.rack &&
     JSON.stringify(current.addresses) === JSON.stringify(fresh.addresses) &&
     JSON.stringify(current.roles) === JSON.stringify(fresh.roles);
   if (same) return null;

@@ -14,4 +14,6 @@ const labels = workerLabels({
   wasm: process.env.WASM === "1",
   capacity: hostCapacity(),
 });
+const block = (process.env.S3DFS_BLOCK_NODE_ID || process.env.MOS_BLOCK_NODE_ID || "").trim();
+if (block) labels.push(`mos.block.${block}`);
 console.log(labels.join(","));

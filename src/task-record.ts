@@ -1,5 +1,6 @@
 /** 任务在分布式 KVDB 里留下的账：状态、程序名、输入/输出对象键与核实结果。 */
 import { canTransition, type CompletionVerdict, type MosTaskState } from "./task-state.ts";
+import type { StageDurations } from "./trace-stages.ts";
 
 export type FileRef = { bucket: string; key: string };
 
@@ -34,9 +35,18 @@ export type TaskRecord = {
   startedAt?: number;
   finishedAt?: number;
   durationMs?: number;
+  stages?: StageDurations;
   lastError?: string;
   node?: string;
+  /** 提交者。开了授权以后，提交者只能取消自己的任务。 */
+  caller?: string;
+  traceId?: string;
+  rerunOf?: string;
+  secrets?: string[];
+  resources?: { cpu?: number; memoryMiB?: number; gpu?: number };
   waiting?: boolean;
+  waitUntil?: number;
+  ai?: { model?: string; tools?: string[]; allowNamespace?: string };
   inputs: FileRef[];
   /** 任务处理留下的日志与结果对象。 */
   outputs: TaskOutputs;
@@ -60,11 +70,19 @@ export function buildTaskRecord(input: {
   program: string;
   namespace: string;
   node?: string;
+  caller?: string;
+  traceId?: string;
+  rerunOf?: string;
+  secrets?: string[];
+  resources?: { cpu?: number; memoryMiB?: number; gpu?: number };
   waiting?: boolean;
+  waitUntil?: number;
+  ai?: { model?: string; tools?: string[]; allowNamespace?: string };
   inputs?: FileRef[];
   files?: FileRef[];
   outputs: TaskOutputs;
   ui?: TaskUi;
+  stages?: StageDurations;
   now?: number;
 }): TaskRecord {
   const now = input.now ?? Date.now();
@@ -77,11 +95,19 @@ export function buildTaskRecord(input: {
     exitCode: null,
     submittedAt: now,
     ...(input.node ? { node: input.node } : {}),
+    ...(input.caller ? { caller: input.caller } : {}),
+    ...(input.traceId ? { traceId: input.traceId } : {}),
+    ...(input.rerunOf ? { rerunOf: input.rerunOf } : {}),
+    ...(input.secrets?.length ? { secrets: input.secrets } : {}),
+    ...(input.resources ? { resources: input.resources } : {}),
     ...(input.waiting ? { waiting: true } : {}),
+    ...(input.waitUntil ? { waitUntil: input.waitUntil } : {}),
+    ...(input.ai ? { ai: input.ai } : {}),
     inputs: input.inputs ?? [],
     files: input.files ?? [],
     outputs: input.outputs,
     ...(input.ui ? { ui: input.ui } : {}),
+    ...(input.stages ? { stages: input.stages } : {}),
   };
 }
 

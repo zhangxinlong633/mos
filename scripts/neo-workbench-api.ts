@@ -343,13 +343,31 @@ async function runSlash(ctx: WorkbenchContext, parsed: ParsedSlash): Promise<{
     if (!res.ok) {
       return { ok: false, kind: "error", text: String(data.error ?? "提交失败"), data };
     }
+    const submittedId = String(data.id ?? (data.job as { id?: string } | undefined)?.id ?? "");
+    if (submittedId) {
+      await putRecord(ctx.env, ctx.namespace, `decision/${submittedId}`, JSON.stringify({
+        kind: "submit",
+        program,
+        wait: wantWait,
+        at: Date.now(),
+      })).catch(() => undefined);
+    }
     const job = data.job as Record<string, unknown> | undefined;
     const id = String(data.id ?? job?.id ?? "");
+    let text = id ? `已提交 ${id}` : "已提交";
+    if (wantWait && id) {
+      const got = await mosFetch(process.env, `${process.env.MOS_TLS === "1" ? "https" : "http"}://127.0.0.1:${process.env.CLIENT_PORT ?? "9780"}/api/verify`, {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ id }),
+      }).then((res) => res.json()).catch(() => null) as { state?: string; verified?: boolean } | null;
+      text = `任务 ${id} 状态 ${got?.state ?? "未知"}${got?.verified ? "，已核实" : ""}。只引用任务记录和核实结果，不另作判断。`;
+    }
     return {
       ok: true,
       kind: "submit",
-      title: "已提交",
-      text: id ? `已提交 ${id}` : "已提交",
+      title: wantWait ? "已提交并核对" : "已提交",
+      text,
       data,
     };
   }

@@ -27,6 +27,8 @@ export CLIENT_PORT MOS_ROOT="$ROOT"
 SCHEME=http
 if [ "${MOS_TLS:-0}" = 1 ]; then
   SCHEME=https
+  # Next 反代到 HTTPS 网关时要信任集群 CA。
+  export NODE_EXTRA_CA_CERTS="${NODE_EXTRA_CA_CERTS:-$ROOT/var/node/ca.crt}"
 fi
 export GATEWAY_ORIGIN="${GATEWAY_ORIGIN:-${SCHEME}://127.0.0.1:${CLIENT_PORT}}"
 

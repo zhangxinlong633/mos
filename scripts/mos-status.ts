@@ -27,6 +27,7 @@ function paint(ok: boolean, good: string, bad: string): string {
 
 const record = await probe(`${serviceOrigin(env, "record")}/_dleveldb/chord/ping`);
 const disk = await s3dfsHealth(env);
+const diskBody = (disk.body && typeof disk.body === "object") ? disk.body as { replicaShort?: number; liveBlocks?: number; dataReplicas?: number } : {};
 const task = await probe(`${serviceOrigin(env, "stardust")}/health`);
 // 队列口可能要令牌，能连上即视为工人进程在。
 const queue = await probe(`${mosScheme(env)}://127.0.0.1:${env.STARDUST_QUEUE_PORT ?? "9750"}/`);
@@ -76,6 +77,9 @@ const lines: string[] = [
   `${color.dim}四分部${color.reset}`,
   ...planes.map((p) => `  ${p.title}  ${paint(p.ok, "正常", "未就绪")}`),
   `  传输  ${mosScheme(env) === "https" ? "加密（双向 TLS）" : "明文"}`,
+  diskBody.replicaShort
+    ? `  副本不足 ${diskBody.replicaShort}`
+    : `  副本  ${disk.ok ? "按健康检查未报不足" : "文件业务未就绪，先看存储"}`,
   "",
   `${color.dim}任务运行时${color.reset}`,
   taskReady

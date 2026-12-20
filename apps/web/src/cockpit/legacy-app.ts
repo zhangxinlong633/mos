@@ -558,6 +558,17 @@ export function bootCockpit(): void {
     }
   }
 
+  function fmtDurationMs(value) {
+    const ms = Math.max(0, Number(value) || 0);
+    if (ms < 1000) return `${Math.round(ms)}ms`;
+    if (ms < 60_000) return `${(ms / 1000).toFixed(ms < 10_000 ? 2 : 1)}s`;
+    const totalSec = Math.floor(ms / 1000);
+    const h = Math.floor(totalSec / 3600);
+    const m = Math.floor((totalSec % 3600) / 60);
+    const s = totalSec % 60;
+    return h > 0 ? `${h}时 ${m}分` : `${m}分 ${s}秒`;
+  }
+
   function showUi(ui) {
     showTab("tasks");
     if (!ui?.url) {
@@ -1127,6 +1138,18 @@ export function bootCockpit(): void {
     detailNote.value = d.ui?.note || d.record?.ui?.note || "";
     const rt = d.runtime || {};
     const ui = d.ui || d.record?.ui || {};
+    const stages = d.stages || d.record?.stages || {};
+    const stageText = [
+      ["submitMs", "提交"],
+      ["queueMs", "排队"],
+      ["claimMs", "领取"],
+      ["runMs", "执行"],
+      ["uploadMs", "上传结果"],
+      ["verifyMs", "核实"],
+    ]
+      .filter(([key]) => stages[key] != null)
+      .map(([key, label]) => `${label} ${fmtDurationMs(stages[key])}`)
+      .join(" · ");
     const isGui = id.startsWith("gui_") || Boolean(ui.kind);
     const created = rt.createdAt || guiCreatedAt(id);
     const liveNote = rt.live
@@ -1173,6 +1196,7 @@ export function bootCockpit(): void {
 
     const rows = [
       detailTextRow("编号", d.id),
+      detailTextRow("追踪", d.traceId || d.record?.traceId),
       detailTextRow("程序", d.program),
       detailTextRow("清单", d.programPath),
       detailRow("运行状态", `<span class="status-pill ${taskClass(d)}">${taskPhrase(d)}</span>`),
@@ -1190,6 +1214,7 @@ export function bootCockpit(): void {
       !isGui && rt.exitCode != null ? detailTextRow("退出码", String(rt.exitCode)) : "",
       !isGui ? detailTextRow("错误", rt.lastError) : "",
       detailTextRow("创建", created ? fmtTime(created) : ""),
+      detailTextRow("阶段耗时", stageText),
       !isGui ? detailTextRow("更新", rt.updatedAt ? fmtTime(rt.updatedAt) : "") : "",
       !isGui && rt.timeoutSec != null ? detailTextRow("超时", `${rt.timeoutSec}s`) : "",
       detailTextRow("节点", d.node),

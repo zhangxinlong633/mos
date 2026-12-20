@@ -10,7 +10,7 @@ import { arch, hostname, platform } from "node:os";
 import { resolve } from "node:path";
 import { spawnSync } from "node:child_process";
 import { readFileSync } from "node:fs";
-import { clusterLayout, parseSeeds } from "../src/cluster-config.ts";
+import { clusterLayout, parseCluster, parseSeeds } from "../src/cluster-config.ts";
 import { enrollPort, signEnroll, type EnrollRequest } from "../src/enroll.ts";
 import { hostFingerprint } from "../src/membership.ts";
 import { knownSeeds } from "../src/mesh.ts";
@@ -85,8 +85,8 @@ async function ensure(): Promise<void> {
     say(`本机持有集群 CA，自己签了 TLS 证书（${hosts.join(" ")}）`);
     return;
   }
-  if (mode !== "mesh") {
-    throw new Error("本机没有集群 CA，要到种子机器领证：MOS_TLS 现在只在 MOS_SEEDS 组网时支持领证。");
+  if (mode === "single") {
+    throw new Error("单机要开 MOS_TLS，本机必须持有集群 CA：先 mos-member ca，再 up。");
   }
   const nodeKey = loadOrCreateKey(nodeKeyFile(root, env));
   const request = (): EnrollRequest => ({
@@ -104,13 +104,17 @@ async function ensure(): Promise<void> {
     at: Date.now(),
   });
   const selfRecord = vars.MOS_REC_ADVERTISE;
-  const seeds = [...new Set([...parseSeeds(env.MOS_SEEDS, env.RECORD_PORT || "9820"), ...knownSeeds(resolve(root, "var/mesh/seeds.json"))])]
+  const recordPort = env.RECORD_PORT || "9820";
+  const seedHosts = mode === "cluster"
+    ? parseCluster(env.MOS_CLUSTER || "").map((member) => `${member.host}:${recordPort}`)
+    : [...parseSeeds(env.MOS_SEEDS, recordPort), ...knownSeeds(resolve(root, "var/mesh/seeds.json"))];
+  const seeds = [...new Set(seedHosts)]
     .filter((seed) => seed !== selfRecord)
     .map((seed) => {
       const cut = seed.lastIndexOf(":");
       return `http://${seed.slice(0, cut)}:${enrollPort(env, seed.slice(cut + 1))}`;
     });
-  if (!seeds.length) throw new Error("本机没有集群 CA，MOS_SEEDS 里也没有别的种子可以领证。");
+  if (!seeds.length) throw new Error("本机没有集群 CA，也没有别的机器可以领证。");
   const waitSec = Math.max(10, Number(env.MOS_ENROLL_WAIT_SEC) || 600);
   const deadline = Date.now() + waitSec * 1000;
   let told = "";
@@ -122,7 +126,7 @@ async function ensure(): Promise<void> {
         if (!checkCaCertificate(gotCa, caPublicKey)) throw new Error(caRes.ok ? "给的 CA 证书不是 MOS_NODE_CA 签的" : `CA 证书 ${caRes.status}`);
         const joinRes = await fetch(`${base}/join`, {
           method: "POST",
-          body: JSON.stringify(signEnroll(nodeKey, request())),
+          body: JSON.stringify({ ...signEnroll(nodeKey, request()), ...(env.MOS_JOIN_TOKEN?.trim() ? { token: env.MOS_JOIN_TOKEN.trim() } : {}) }),
           signal: AbortSignal.timeout(5000),
         });
         if (!joinRes.ok) throw new Error(`登记被拒：${joinRes.status} ${await joinRes.text()}`);

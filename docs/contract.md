@@ -21,6 +21,11 @@ Matrix-OS，简写 Mos。它是 Decentralized Distributed Operating System。合
 | `runtime` | 否 | 写 `wasm` 时才走 Wasm；节点还要 `WASM=1` |
 | `resources` | 否 | 单台工人须同时满足的下限：`cpu`（逻辑 CPU）、`memoryMiB`（MiB）、`gpu`（设备数）。至少写一项，值为正整数 |
 | `timeoutSec` | 否 | `operate submit` 经 stardust 每次执行的秒数上限，1–3600，默认 30。不包含排队时间 |
+| `priority` | 否 | 越小越先跑，-20 到 20 |
+| `delaySec` | 否 | 延迟多少秒再进入可领取 |
+| `dependsOn` | 否 | 要等成功的任务编号 |
+| `waitPolicy` | 否 | `fail` 立刻说明没有机器；`wait` 先收下再等 |
+| `secrets` | 否 | 要注入的密钥名 |
 
 例子：
 

@@ -19,8 +19,9 @@ const program: Program = {
 describe("资源派发", () => {
   test("默认没有 GPU；容量可下调，不能超报 CPU 和内存", () => {
     expect(hostCapacity({}).gpu).toBe(0);
-    expect(hostCapacity({ MOS_CPU: "1", MOS_MEMORY_MIB: "256", MOS_GPU: "2" }))
-      .toEqual({ cpu: 1, memoryMiB: 256, gpu: 2 });
+    expect(hostCapacity({ MOS_CPU: "1", MOS_MEMORY_MIB: "256", MOS_GPU: "0" }))
+      .toEqual({ cpu: 1, memoryMiB: 256, gpu: 0 });
+    expect(() => hostCapacity({ MOS_GPU: "2" })).toThrow(/MOS_GPU/);
     expect(() => hostCapacity({ MOS_CPU: "999999999" })).toThrow(/MOS_CPU/);
     expect(() => hostCapacity({ MOS_MEMORY_MIB: "0" })).toThrow(/MOS_MEMORY_MIB/);
     expect(() => hostCapacity({ MOS_GPU: "1.5" })).toThrow(/MOS_GPU/);

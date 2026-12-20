@@ -5,7 +5,7 @@
  * 状态写在 var/run/mesh.json，mos-member list 会显示。
  */
 import { X509Certificate } from "node:crypto";
-import { writeFileSync } from "node:fs";
+import { readFileSync, writeFileSync } from "node:fs";
 import { resolve } from "node:path";
 import { getRecord, openClient, putRecord } from "../src/client.ts";
 import { enrollHandler, enrollPort } from "../src/enroll.ts";
@@ -49,6 +49,13 @@ if (tlsOn) {
       ca: loadCa(root, env),
       caPublicKey: env.MOS_NODE_CA?.trim() ?? "",
       days: tlsDays(env),
+      joinTokenHash: () => {
+        try {
+          return readFileSync(resolve(root, "var/run/join-token.hash"), "utf8").trim() || null;
+        } catch {
+          return env.MOS_JOIN_TOKEN_HASH?.trim() || null;
+        }
+      },
       log,
     }),
   });
@@ -87,6 +94,7 @@ async function tick(): Promise<void> {
       restart = next;
     }
     await refreshOwnCert();
+    await autoRenew();
   } catch (err) {
     const message = err instanceof Error ? err.message : String(err);
     if (message !== lastError) log(`成员表读不到，队列对端保持原样：${message}`);
@@ -97,6 +105,16 @@ async function tick(): Promise<void> {
     statusFile,
     JSON.stringify({ version: table?.version ?? null, peersFile, restart: reasons, tls: tlsOn, error: lastError || null, at: Date.now() }),
   );
+}
+
+let renewedAt = 0;
+/** 持有 CA 的机器自己续签快过期的凭证和证书，不用人定时执行 renew。 */
+async function autoRenew(): Promise<void> {
+  if (!loadCa(root, env) || Date.now() - renewedAt < 10 * 60_000) return;
+  renewedAt = Date.now();
+  const { spawnSync } = await import("node:child_process");
+  const out = spawnSync("bun", ["scripts/mos-member.ts", "renew"], { cwd: root, encoding: "utf8", env: process.env });
+  if (out.status === 0 && /重签了 [1-9]/.test(out.stdout)) log(out.stdout.trim().split("\n").pop() || "已续签");
 }
 
 await tick();

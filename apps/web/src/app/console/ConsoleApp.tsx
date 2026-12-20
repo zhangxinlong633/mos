@@ -39,6 +39,9 @@ export default function ConsoleApp() {
         document.getElementById("btn-refresh")?.click();
       })
       .catch(() => {});
+    void fetch("/api/status", { credentials: "include" }).then((res) => {
+      if (res.status === 401) window.location.href = "/login";
+    }).catch(() => {});
     bootCockpit();
   }, []);
 

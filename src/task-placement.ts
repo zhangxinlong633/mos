@@ -5,11 +5,19 @@ import type { Capacity } from "./resources.ts";
 export type WorkerHeartbeat = {
   id: string;
   stale?: boolean;
+  late?: boolean;
   drain?: boolean;
   labels?: string[] | null;
   active?: number;
   slots?: number;
   skewMs?: number;
+  seenAt?: string;
+  intervalMs?: number;
+  remainingCpu?: number;
+  remainingMemoryMiB?: number;
+  remainingGpu?: number;
+  version?: string;
+  refuseReason?: string;
   /** stardust 开启节点认证后，心跳没通过核对的原因；这样的工人已按离线算。 */
   authError?: string;
 };
@@ -49,8 +57,19 @@ export function taskLabel(program: Program, selected?: Node): string {
 }
 
 /** 预检与提交共用。异构集群按工作键分散到各规格，避免永远选中第一台。 */
-export function planPlacement(program: Program, nodes: Node[], key: string) {
-  const matches = nodes.filter((node) => fits(program, node)).sort((a, b) => a.id < b.id ? -1 : a.id > b.id ? 1 : 0);
+export function planPlacement(program: Program, nodes: Node[], key: string, durationByNode: Record<string, number> = {}, nearBlocks: string[] = []) {
+  const matches = nodes.filter((node) => fits(program, node)).sort((a, b) => {
+    const nearA = a.block && nearBlocks.includes(a.block) ? 1 : 0;
+    const nearB = b.block && nearBlocks.includes(b.block) ? 1 : 0;
+    if (nearA !== nearB) return nearB - nearA;
+    const freeA = (a.load?.slots ?? 1) - (a.load?.active ?? 0);
+    const freeB = (b.load?.slots ?? 1) - (b.load?.active ?? 0);
+    if (freeA !== freeB) return freeB - freeA;
+    const slowA = durationByNode[a.id] ?? 0;
+    const slowB = durationByNode[b.id] ?? 0;
+    if (slowA !== slowB) return slowA - slowB;
+    return a.id < b.id ? -1 : a.id > b.id ? 1 : 0;
+  });
   const workers = matches.map((node) => ({
     id: node.id, capacity: node.capacity, label: taskLabel(program, node),
   }));
@@ -68,6 +87,7 @@ export function planPlacement(program: Program, nodes: Node[], key: string) {
     workers,
     reason: label ? null : explain(program, nodes),
     note: label && busy === same.length ? `同规格 ${busy} 台在线，都在满载，任务会排队等它们空下来。` : null,
+    estimateMs: null as number | null,
   };
 }
 
@@ -93,7 +113,7 @@ export function workerLabels(node: Node): string[] {
 
 /** 把 stardust 心跳还原成 Mos 节点；没有 Mos 标签的旧工人返回 null。 */
 export function nodeFromWorker(worker: WorkerHeartbeat): Node | null {
-  if (!worker.id || worker.stale || worker.drain) return null;
+  if (!worker.id || worker.stale || worker.late || worker.drain || worker.refuseReason) return null;
   const labels = worker.labels ?? [];
   if (!Array.isArray(labels) || !labels.every((item) => typeof item === "string")) return null;
   const os = valueAfter(labels, "mos.node.os.");
@@ -102,7 +122,17 @@ export function nodeFromWorker(worker: WorkerHeartbeat): Node | null {
   const load = Number.isSafeInteger(worker.active) && Number.isSafeInteger(worker.slots) && worker.slots! > 0
     ? { load: { active: worker.active!, slots: worker.slots! } }
     : {};
-  const node: Node = { id: worker.id, os, arch, wasm: labels.includes("mos.node.wasm.1"), ...load };
+  const remaining = {
+    ...(worker.remainingCpu !== undefined ? { cpu: worker.remainingCpu } : {}),
+    ...(worker.remainingMemoryMiB !== undefined ? { memoryMiB: worker.remainingMemoryMiB } : {}),
+    ...(worker.remainingGpu !== undefined ? { gpu: worker.remainingGpu } : {}),
+  };
+  const block = valueAfter(labels, "mos.block.");
+  const node: Node = {
+    id: worker.id, os, arch, wasm: labels.includes("mos.node.wasm.1"), ...load,
+    ...(Object.keys(remaining).length ? { remaining } : {}),
+    ...(block ? { block } : {}),
+  };
   const prefix = `mos.cap.native.${os}.${arch}.`;
   const specs = labels.filter((label) => label.startsWith(prefix));
   const capacity = specs.length === 1 ? parseCapacityLabel(specs[0])?.capacity : undefined;

@@ -45,7 +45,7 @@ describe("remoteFileEnv", () => {
     });
     expect(env.MOS_INPUT_0).toContain("X-Amz-Signature=");
     expect(env.MOS_OUTPUT_0).toContain("X-Amz-Signature=");
-    expect(env.MOS_INPUT_0).toContain("X-Amz-SignedHeaders=host");
+    expect(env.MOS_INPUT_0).toContain("X-Amz-SignedHeaders=host%3Bx-s3dfs-namespace");
   });
 });
 

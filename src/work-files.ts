@@ -21,6 +21,7 @@ function fileUrl(
   credentials: S3Credentials | null | undefined,
   expiresSec?: number,
   now?: Date,
+  namespace?: string,
 ): string {
   const url = objectUrl(apiBase, ref);
   if (!credentials) return url;
@@ -30,6 +31,7 @@ function fileUrl(
     credentials,
     expiresSec,
     now,
+    ...(namespace ? { headers: { "x-s3dfs-namespace": namespace } } : {}),
   });
 }
 
@@ -48,10 +50,10 @@ export function remoteFileEnv(input: {
     MOS_S3: input.apiBase.replace(/\/$/, ""),
   };
   input.inputs.forEach((ref, i) => {
-    env[`MOS_INPUT_${i}`] = fileUrl(input.apiBase, ref, "GET", input.credentials, input.expiresSec, input.now);
+    env[`MOS_INPUT_${i}`] = fileUrl(input.apiBase, ref, "GET", input.credentials, input.expiresSec, input.now, input.namespace);
   });
   input.files.forEach((ref, i) => {
-    env[`MOS_OUTPUT_${i}`] = fileUrl(input.apiBase, ref, "PUT", input.credentials, input.expiresSec, input.now);
+    env[`MOS_OUTPUT_${i}`] = fileUrl(input.apiBase, ref, "PUT", input.credentials, input.expiresSec, input.now, input.namespace);
   });
   return env;
 }

@@ -138,6 +138,24 @@ export async function scanRecordKeys(
   return (body.objects ?? []).map((item) => item.key).filter((key): key is string => Boolean(key));
 }
 
+export async function locateFile(
+  env: SystemEnv,
+  bucket: string,
+  key: string,
+  namespace = "",
+): Promise<{ nodeId: string; address: string }[]> {
+  const url = new URL(`${serviceOrigin(env, "s3dfs")}/_s3dfs/locate`);
+  url.searchParams.set("bucket", bucket);
+  url.searchParams.set("key", key);
+  const res = await mosFetch(env, url, {
+    signal: AbortSignal.timeout(2000),
+    headers: namespace ? { "x-s3dfs-namespace": namespace } : {},
+  });
+  if (!res.ok) return [];
+  const body = await res.json() as { replicas?: { nodeId: string; address: string }[] };
+  return Array.isArray(body.replicas) ? body.replicas : [];
+}
+
 export async function s3dfsHealth(env: SystemEnv): Promise<{ ok: boolean; body: unknown }> {
   try {
     const res = await mosFetch(env, `${serviceOrigin(env, "s3dfs")}/_s3dfs/health`, { signal: AbortSignal.timeout(2000) });
@@ -181,6 +199,25 @@ export async function putFile(env: SystemEnv, namespace: string, bucket: string,
   if (!res.ok) throw new Error(`文件没有写进 ${namespace || "默认"}：${res.status}`);
 }
 
+/** 条件写：期望的 ETag 对不上就失败，不覆盖别人刚写下的版本。 */
+export async function putFileIfMatch(
+  env: SystemEnv,
+  namespace: string,
+  bucket: string,
+  key: string,
+  body: Uint8Array | string,
+  etag: string,
+): Promise<void> {
+  const url = new URL(objectUrl(serviceOrigin(env, "s3dfs"), { bucket, key }));
+  const res = await mosFetch(env, url, {
+    method: "PUT",
+    headers: { ...s3SignedHeaders(env, "PUT", url, namespace, body), "if-match": etag },
+    body: typeof body === "string" ? body : body,
+  });
+  if (res.status === 412) throw new Error(`文件 ${key} 的版本已经变了，没有覆盖。`);
+  if (!res.ok) throw new Error(`文件没有写进 ${namespace || "默认"}：${res.status}`);
+}
+
 export async function getFile(env: SystemEnv, namespace: string, bucket: string, key: string): Promise<string | null> {
   const url = new URL(objectUrl(serviceOrigin(env, "s3dfs"), { bucket, key }));
   const res = await mosFetch(env, url, {
@@ -189,6 +226,44 @@ export async function getFile(env: SystemEnv, namespace: string, bucket: string,
   if (res.status === 404) return null;
   if (!res.ok) throw new Error(`文件没有读到 ${namespace || "默认"}/${key}：${res.status}`);
   return await res.text();
+}
+
+export async function headFile(
+  env: SystemEnv,
+  namespace: string,
+  bucket: string,
+  key: string,
+): Promise<{ etag: string; bytes: number } | null> {
+  const url = new URL(objectUrl(serviceOrigin(env, "s3dfs"), { bucket, key }));
+  const res = await mosFetch(env, url, {
+    method: "HEAD",
+    headers: s3SignedHeaders(env, "HEAD", url, namespace),
+  });
+  if (res.status === 404) return null;
+  if (!res.ok) throw new Error(`文件没有读到 ${namespace || "默认"}/${key}：${res.status}`);
+  return { etag: (res.headers.get("etag") ?? "").replace(/"/g, ""), bytes: Number(res.headers.get("content-length") ?? "0") };
+}
+
+/** 追加写：读出现有内容再带条件写回去，版本变了就失败。 */
+export async function appendFile(
+  env: SystemEnv,
+  namespace: string,
+  bucket: string,
+  key: string,
+  extra: Uint8Array | string,
+): Promise<void> {
+  const current = await getFileBytes(env, namespace, bucket, key);
+  const add = typeof extra === "string" ? new TextEncoder().encode(extra) : extra;
+  if (!current) {
+    await putFile(env, namespace, bucket, key, add);
+    return;
+  }
+  const head = await headFile(env, namespace, bucket, key);
+  const next = new Uint8Array(current.bytes.length + add.length);
+  next.set(current.bytes, 0);
+  next.set(add, current.bytes.length);
+  if (!head?.etag) throw new Error(`文件 ${key} 没有版本号，不能追加。`);
+  await putFileIfMatch(env, namespace, bucket, key, next, `"${head.etag}"`);
 }
 
 export async function getFileBytes(
@@ -214,6 +289,11 @@ export async function submitTask(env: SystemEnv, namespace: string, input: {
   env?: Record<string, string>;
   label?: string;
   timeoutSec?: number;
+  priority?: number;
+  delaySec?: number;
+  caller?: string;
+  dependsOn?: string[];
+  callbackUrl?: string;
 }): Promise<{ job?: { id?: string; logKey?: string; resultKey?: string; status?: string; label?: string; timeoutSec?: number }; created?: boolean }> {
   const res = await mosFetch(env, `${serviceOrigin(env, "stardust")}/v1/jobs`, {
     method: "POST",
@@ -264,7 +344,17 @@ export async function revokeNode(env: SystemEnv, nodeId: string, at: number): Pr
   if (!res.ok) throw new Error(`${nodeId} 没有吊销：${res.status} ${await res.text()}`);
 }
 
-export type JobProgress = { status?: string; exitCode?: number | null; lastError?: string | null };
+export type JobProgress = {
+  status?: string;
+  exitCode?: number | null;
+  lastError?: string | null;
+  createdAt?: string | null;
+  claimedAt?: string | null;
+  executionStartedAt?: string | null;
+  executionFinishedAt?: string | null;
+  finishedAt?: string | null;
+  updatedAt?: string | null;
+};
 
 export async function waitTask(env: SystemEnv, id: string, attempts = 40): Promise<JobProgress & { waitTimedOut?: boolean }> {
   let last: JobProgress = {};

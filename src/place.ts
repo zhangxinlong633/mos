@@ -25,6 +25,18 @@ export type Program = {
   resources?: Resources;
   /** stardust 单次执行时限，单位秒。 */
   timeoutSec?: number;
+  /** 越小越先跑，-20 到 20。 */
+  priority?: number;
+  delaySec?: number;
+  dependsOn?: string[];
+  /** wait：没有对得上的机器时排队；fail：立刻说明。默认 fail。 */
+  waitPolicy?: "fail" | "wait";
+  waitSec?: number;
+  secrets?: string[];
+  intervalSec?: number;
+  model?: string;
+  tools?: string[];
+  allowNamespace?: string;
   /** 桌面 GUI；声明后按 uiTransport 与节点能力匹配。 */
   ui?: UiMode;
   uiTransport?: UiTransport;
@@ -39,6 +51,10 @@ export type Node = {
   capacity?: Capacity;
   /** 来自 stardust 心跳：正在跑几件，共几个槽位。 */
   load?: { active: number; slots: number };
+  remaining?: { cpu?: number; memoryMiB?: number; gpu?: number };
+  rack?: string;
+  zone?: string;
+  block?: string;
 };
 
 export function hostOs(platform = process.platform): string {
@@ -88,6 +104,11 @@ export function fits(program: Program, node: Node): boolean {
   if (program.resources !== undefined) {
     validateResources(program.resources);
     if (!hasResources(node.capacity, program.resources)) return false;
+    if (node.remaining) {
+      if (program.resources.cpu && node.remaining.cpu !== undefined && node.remaining.cpu < program.resources.cpu) return false;
+      if (program.resources.memoryMiB && node.remaining.memoryMiB !== undefined && node.remaining.memoryMiB < program.resources.memoryMiB) return false;
+      if (program.resources.gpu && node.remaining.gpu !== undefined && node.remaining.gpu < program.resources.gpu) return false;
+    }
   }
   const need = needOf(program);
   const osOk = need.os === "any" || node.os === need.os;

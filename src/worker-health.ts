@@ -7,12 +7,17 @@ export function summarizeWorkers(workers: WorkerHeartbeat[], skewLimitMs = SKEW_
   let online = 0;
   let busy = 0;
   let offline = 0;
+  let late = 0;
   let draining = 0;
   const skewed: { id: string; skewMs: number }[] = [];
   const unverified: { id: string; reason: string }[] = [];
   for (const worker of workers) {
     if (worker.drain) {
       draining += 1;
+      continue;
+    }
+    if (worker.late && !worker.stale) {
+      late += 1;
       continue;
     }
     if (worker.stale) {
@@ -26,5 +31,5 @@ export function summarizeWorkers(workers: WorkerHeartbeat[], skewLimitMs = SKEW_
       skewed.push({ id: worker.id, skewMs: worker.skewMs });
     }
   }
-  return { total: workers.length, online, busy, offline, draining, skewed, unverified };
+  return { total: workers.length, online, busy, late, offline, draining, skewed, unverified };
 }

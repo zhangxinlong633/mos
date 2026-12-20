@@ -17,6 +17,8 @@
 - 配 `MOS_SEEDS` 和 `MOS_ADVERTISE_HOST` 就能自动组网：新机器从种子读成员表生成对端，其余机器不用改配置，队列对端由 `mos-mesh` 跟着成员表热更新。
 - 成员表记下每台的核定容量，派发按核定值计，凭证只允许核定规格的标签；改大 `MOS_GPU` 之类的上报不会多领，`mos-diag tasks` 标出容量不符。
 - 组网并开启节点认证后，可以再开 `MOS_TLS=1`：节点之间双向 TLS，网关对外 HTTPS。没开时 `mos-status` 写明传输是明文。
+- 配了 `MOS_AUTHZ=1` 后，按命名空间授权：只读、提交者、运维。`operate` 和网关先查 `grant/<主体>`，拒绝写审计。工人只领本命名空间的任务；开了授权后任务只能写声明过的输出键。默认没开。
+- 网关可开 `MOS_LOGIN=1`：本地账号登录后发会话，控制台登录页在 `/login`。密钥用 `mos-secret` 存放，配额用 `mos-quota` 限制并发、核时和存储。`GET /metrics` 出 Prometheus 文本。日志检索走 `/api/logs`，容量总览走 `/api/capacity`。
 
 `scripts/up.sh` 拉起的是一个节点。记录和文件的副本按单机收成 1。
 
@@ -26,13 +28,13 @@
 | --- | --- | --- |
 | 任务单 | `src/operate.ts` 已提交到 stardust，并带上 `mos`。日志和结果在 s3dfs | 本机 `var/jobs.json` 不再是任务单 |
 | 任务状态 | 统一状态机在 `src/task-state.ts`：stardust 的成功先落 `verifying`，结果与业务文件核实后才 `succeeded` | 记录字段见 [提交合同](contract.md) |
-| 记录 | 提交时写入 `task/<id>`，含 `state`/`verified`/`inputs`/`outputs` | 授权仍只有本机令牌，没有单独的授权记录 |
+| 记录 | 提交时写入 `task/<id>`，含 `state`/`verified`/`inputs`/`outputs` | 授权记录在 `grant/<主体>`；默认没开 `MOS_AUTHZ`，网关登录见 1.7 |
 | 调度身份 | worker 心跳带 Mos 能力标签；Mos 从 stardust 的在线工人判断并给任务加标签 | 成员表记了每台机器的地址、状态和核定容量；派发按核定容量封顶，但各组件的对端还不读成员表 |
-| 统一审计 | 管理动作写 `audit/<时间戳>-<序号>`；`/api/audit` 与 `mos-diag audit` 可看 | 没有独立的审计存储与保留策略 |
-| 文件交接 | `file` 把整份文件写入 s3dfs 的 `mos`。拉起路径仍不挂 FUSE | s3dfs 的 FUSE 可以把桶挂成目录 |
+| 统一审计 | 管理动作写 `audit/<时间戳>-<序号>`；`/api/audit` 与 `mos-diag audit` 可看 | `mos-audit-archive` 按保留期归档并核对摘要链 |
+| 文件交接 | `file` 把整份文件写入 s3dfs 的 `mos`。拉起路径仍不挂 FUSE | `mos-mount` 可挂；要本机装好 s3dfs FUSE |
 | 第二台机器 | 对得上的在线工人按标签领取，不对的系统不能领取；组网模式下只配种子 | 只在一台机器上起 4 份验证过，没在两台真机上跑过 |
-| 改完再跑 | 没有更新参数后重提 | stardust 已有取消和重提 |
-| 哪台更快 | 不记录耗时，不据此挑选节点 | 任务记录已有 `durationMs`，但派发还没用它 |
+| 改完再跑 | 提交可带 `rerunOf`，记录能追溯原任务 | 命令行还没有单独的“改参重提”子命令 |
+| 哪台更快 | 预检给出历史平均耗时，同规格里优先空闲且历史更快的机器 | 任务记录已有 `durationMs` |
 
 ## 现在就会出错的
 

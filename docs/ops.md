@@ -53,6 +53,12 @@ Matrix-OS，简写 Mos。它是 Decentralized Distributed Operating System。运
 - 自动组网：每台的 `config/system.local.env` 写 `MOS_SEEDS=种子1,种子2`（记录地址，端口默认本机 `RECORD_PORT`；建议至少两台）、`MOS_ADVERTISE_HOST=本机内网地址`，可选 `MOS_ZONE=机架名`，再 `up`。第一台把自己写进种子。`up` 会打印成员表从哪台读来；`mos-member list` 显示本机 `mos-mesh` 跟到的版本，以及要重启才生效的设置（比如故障域够 3 个后打开 s3dfs 严格布局）。`mos-mesh` 的日志在 `var/log/mesh.log`。不要和 `MOS_CLUSTER` 同时配。
 - 传输加密：先按上面开启节点认证，再在每台的 `config/system.local.env` 写 `MOS_TLS=1`，并且用 `MOS_SEEDS` 组网。`up` 会先领证书：持有 CA 的机器自己签，其余机器到种子的领证口（记录端口加 9）登记，待批时在持有 CA 的机器上 `mos-member approve`。证书在 `var/node/tls.key`、`tls.crt`、`ca.crt`。`mos-status` 显示传输是加密还是明文。`mos-member renew` 会重签快到期的 TLS 证书，那台机器重新 `up` 后换上。不要只开一部分机器的 TLS。
 - 核定容量：`mos-member list` 每台显示“核定 …”，探测值不同时括号里写“探测 …”，`mos-diag tasks` 标“容量不符”。派发只按核定值算。确实加了卡或换了机器，执行 `mos-member capacity <编号> accept`，那台重新 `up`；要少给某台派活，`mos-member capacity <编号> gpu=0`（只能下调）。开启认证时这两步会重签凭证。
+- 按命名空间授权：先 `bun scripts/mos-grant.ts bootstrap`，再给其他人 `set <主体> <命名空间> read|submit|ops`。然后在 `config/system.local.env` 写 `MOS_AUTHZ=1`，并配好 `S3DFS_ACCESS_KEY` 和 `S3DFS_SECRET_KEY`。命令行用 `MOS_CALLER` 指明主体；网关看请求头 `x-mos-caller`。工人只领 `MOS_NAMESPACE` 里的任务。
+- 登录：`bun scripts/mos-user.ts add <名字> <密码>`，网关打开 `MOS_LOGIN=1`，浏览器走 `/login`。
+- 密钥、配额、用量：`mos-secret`、`mos-quota`、`mos-usage`。
+- 日志、容量、扩缩信号：`bun scripts/mos-logs.ts`、`GET /api/capacity`、`bun scripts/mos-scale.ts`。
+- 备份和恢复：`bun scripts/mos-backup.ts`，再按 [灾难恢复](disaster-recovery.md) 用 `mos-restore`。
+- 机架：`MOS_ZONE` 之外可写 `MOS_RACK`。队列总份数：`STARDUST_QUEUE_REPLICAS`，建议至少 3。
 - 两端要使用同一份 s3dfs 任务桶和相同的 `STARDUST_TOKEN`。工人启动时自动写能力和租约；`MOS_NODES` 只供不支持新版心跳的旧环境兜底。
 
 真正执行仍在领取到任务的宿主上。跨机队列配置和故障接管尚未由仓库自动完成，见 [还缺什么](gaps.md)。
