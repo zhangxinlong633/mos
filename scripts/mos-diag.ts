@@ -8,7 +8,7 @@ import { resolve } from "node:path";
 import { getRecord, listTasks, listWorkers, openClient, s3dfsHealth, scanRecordKeys, serviceOrigin } from "../src/client.ts";
 import { summarizeWorkers } from "../src/worker-health.ts";
 import { formatAuditLine, sortAuditEntries, type AuditEntry } from "../src/audit.ts";
-import { isStale, type NodeIdentity } from "../src/node-identity.ts";
+import { isRetired, isStale, type NodeIdentity } from "../src/node-identity.ts";
 
 const root = resolve(import.meta.dir, "..");
 const { env, namespace } = await openClient(root);
@@ -371,8 +371,10 @@ async function diagAudit(): Promise<string[]> {
         }
       }
       const now = Date.now();
-      lines.push(line("节点身份", `${nodes.length} 台`));
-      for (const node of nodes) {
+      const retired = nodes.filter((node) => isRetired(node, now));
+      const active = nodes.filter((node) => !isRetired(node, now));
+      lines.push(line("节点身份", `${active.length} 台${retired.length ? ` · 已退役 ${retired.length} 台（一小时以上没心跳：${retired.map((n) => n.nodeId).join("、")}）` : ""}`));
+      for (const node of active) {
         const stale = isStale(node, now);
         const gui = node.capabilities.gui.length ? node.capabilities.gui.join("|") : "无";
         const heartbeat = stale ? `${c.red}失联${c.reset}` : "在岗";

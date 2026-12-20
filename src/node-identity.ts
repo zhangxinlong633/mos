@@ -104,3 +104,8 @@ export function nodeIdentityKey(nodeId: string): string {
 export function isStale(identity: NodeIdentity, now: number, ttlMs = 90_000): boolean {
   return now - identity.lastHeartbeat > ttlMs;
 }
+
+/** 和 stardust 工人退役期一致：一小时没心跳就不再逐台显示。 */
+export function isRetired(identity: NodeIdentity, now: number, ttlMs = 3_600_000): boolean {
+  return now - identity.lastHeartbeat > ttlMs;
+}

@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import { buildNodeIdentity, fingerprintOf, localNodeId, nodeIdentityKey } from "./node-identity.ts";
+import { buildNodeIdentity, fingerprintOf, isRetired, localNodeId, nodeIdentityKey } from "./node-identity.ts";
 
 describe("节点身份", () => {
   test("包含系统、CPU、能力与心跳", () => {
@@ -76,5 +76,13 @@ describe("本机节点编号", () => {
   test("编号不合法时报错，不回落为 local", () => {
     expect(() => localNodeId({ MOS_NODE_ID: "a/b" }, "h")).toThrow(/MOS_NODE_ID/);
     expect(() => localNodeId({}, "...")).toThrow(/MOS_NODE_ID/);
+  });
+});
+
+describe("节点退役", () => {
+  test("超过一小时没心跳算退役，失联但不到一小时不算", () => {
+    const id = buildNodeIdentity({ nodeId: "n", os: "linux", arch: "amd64", hostname: "h", capabilities: { wasm: false }, now: 0 });
+    expect(isRetired(id, 3_600_001)).toBe(true);
+    expect(isRetired(id, 600_000)).toBe(false);
   });
 });
