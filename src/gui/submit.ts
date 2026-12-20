@@ -40,6 +40,9 @@ export async function submitGuiLocal(input: {
   idempotencyKey: string;
   ui: { kind: string; url?: string; note: string; display?: string; rfbPort?: number };
 }> {
+  if (input.program.resources !== undefined || input.program.timeoutSec !== undefined) {
+    throw new Error("本机 GUI 不走分布式队列，不支持 resources 或 timeoutSec。");
+  }
   const inputs = input.inputs ?? [];
   const files = input.files ?? [];
   const transport = guiTransportOf(input.program);

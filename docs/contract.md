@@ -19,6 +19,8 @@ Matrix-OS，简写 Mos。它是 Decentralized Distributed Operating System。合
 | `os` | 否 | 目标系统。空按 `linux`。`any` 表示不限 |
 | `arch` | 否 | 目标 CPU。空按 `any` |
 | `runtime` | 否 | 写 `wasm` 时才走 Wasm；节点还要 `WASM=1` |
+| `resources` | 否 | 单台工人须同时满足的下限：`cpu`（逻辑 CPU）、`memoryMiB`（MiB）、`gpu`（设备数）。至少写一项，值为正整数 |
+| `timeoutSec` | 否 | `operate submit` 经 stardust 每次执行的秒数上限，1–3600，默认 30。不包含排队时间 |
 
 例子：
 
@@ -32,6 +34,43 @@ Matrix-OS，简写 Mos。它是 Decentralized Distributed Operating System。合
 ```
 
 提交时 Mos 带上命名空间，默认 `mos`。没有对得上的节点就说明缺哪一种机器，程序不拉起。
+
+### 工人容量与只读预检
+
+`scripts/up.sh` 启动工人时自动探测逻辑 CPU 和总内存。可在各机启动环境或 `config/system.env` 设置 `MOS_CPU`、`MOS_MEMORY_MIB` 下调上报值。`MOS_GPU` 由管理员按实际可供使用的设备数填写，默认 0，不探测驱动。改完重启该工人。多机要使用不同的 `STARDUST_WORKER_ID`，并接入同一任务队列和共享存储。手动启动工人时，把 `bun scripts/worker-labels.ts` 的输出加入 `STARDUST_LABELS`，不要手填 `mos.cap.*`。
+
+用 [resource-check.json](../programs/resource-check.json) 查看有多少 Linux 工人声明了至少 8 个逻辑 CPU、32 GiB 内存和 1 个 GPU：
+
+```sh
+echo '{"op":"plan","program":"programs/resource-check.json","count":20}' | bun src/operate.ts
+```
+
+- `matched` 是满足单机要求的不同工人 ID 数，`shortfall` 是与 `count` 相比还差多少。`workers` 列出这些工人、容量和领取标签。只读心跳，排除过期和排空工人，不创建任务。`count` 不代表要启动的进程数。
+- `label` 是本次选中的规格，`claimable` 是其中有该标签的工人数。不同工作键可分散到不同规格；同一批工人和同一工作键的选择稳定。预检时应传入与提交相同的 `inputs`、`files` 和显式幂等键（如有）。提交时重新检查，不保证预检结果不变。
+- 带 `resources` 的任务不回退到 `MOS_NODES` 或提交机。选定规格后，只有系统、架构、运行时和容量标签匹配的工人能领。若该规格全部离线，已排队的任务不会自动改派到其他规格。未声明资源的程序沿用旧标签。本机 GUI 不支持这两个新字段。
+- 容量不是即时空闲量。预检不检查应用或驱动，不预留资源、不分配 GPU 编号，也不保证多台同时起跑。建议每台先只起一个工人，保持 `STARDUST_CONCURRENCY=1`。示例命令只验证派发，不能证明设备本身可用。
+- 以 stardust 的心跳判定是否纳入预检；工人执行长任务、占满并发槽时也可能停止刷新工人心跳。暂时没被计入不代表机器宕机或正在执行的任务失败。
+
+`submit` 指定 `wait: true` 或声明 `files` 时，客户端默认轮询约 10 秒；CLI 可用 `waitSec` 设置轮询预算（1–3600 秒）。等待到期返回 `waitTimedOut: true`、任务编号和当前状态，任务不会因此取消。之后用 `{"op":"verify","id":"任务编号"}` 更新状态；只有任务服务报告执行成功才检查产物。等待预算与 `timeoutSec` 互相独立。
+
+### 批量提交独立任务
+
+命令行向 `bun src/operate.ts` 传 `op: "submit-batch"`；网关用 `POST /api/submit-batch`，请求体同下（可省略 `op`）。`jobs` 每批 1–500 项，每项须有不同的显式 `idempotencyKey`。键应在同一命名空间内标识同一份工作；重试要复用原键及提交内容。
+
+```json
+{
+  "op": "submit-batch",
+  "jobs": [
+    { "program": "programs/resource-check.json", "idempotencyKey": "check-01" },
+    { "program": "programs/resource-check.json", "idempotencyKey": "check-02" }
+  ]
+}
+```
+
+- 批内最多 8 项并发提交，复用同一清单读取和最近 5 秒的工人清单。刷新失败不沿用旧名单，只用带实际领取标签且未排空、未过期的工人。文件业务探活和本机身份写入也在每批内复用。
+- 批量只等任务受理及任务账写入；即使有 `files` 也不轮询执行，不支持 `wait`、`waitSec` 或本机 GUI。每个任务仍有独立的 `jobId`，可用 `get`、`verify` 寻址。
+- 按输入顺序返回 `results`，另有 `accepted`、`failed` 数量。处理了整批且拿到回执时 HTTP 200（CLI 退出 0），可能仍有 `ok: false` 的项。若任务已受理而任务账写入未确认，失败项也带 `jobId`。失败或请求断线后用原键重提，不会因为重试再建一件相同的任务。网关同一时刻处理一批，其他批次收到 429 可稍后重试。
+- 批次不具备事务语义。`accepted` 不等于执行成功，也不意味着占了同样数量的工人。200 件任务可以由少于 200 个合格工人分次领取。
 
 ## 提交之后应留下的键
 
@@ -61,7 +100,7 @@ submitted → scheduled → running → verifying → succeeded
 - 记录里带 `submittedAt` / `startedAt` / `finishedAt` / `durationMs` / `exitCode` / `resultBytes`。
 - 停在 `verifying` 的记录可以补核：`operate` 的 `verify`，或 `POST /api/verify`（`{"id": "job_..."}`）。
 
-提交可带 `idempotencyKey`。不带时由程序名与 `inputs`/`files` 稳定算出。同一键重复提交只保留一件工作（`created=false`）。
+提交可带 `idempotencyKey`。不带时由程序名、`inputs`/`files` 和声明的资源下限、执行时限稳定算出。未写新字段时自动键不变。同一键重复提交只保留一件工作（`created=false`）。
 
 桌面 GUI 声明 `ui: "desktop"` 与可选 `uiTransport: local | vnc | webrtc | rdp`（默认 `local`）。看见的是每任务私有显示面或本机会话上的**这个程序**，不是工人真桌面。入口写入 `task/<id>.ui`。例程见 `programs/gui-*.json`，批量验收 `bun scripts/gui-run.ts`。详见 [桌面程序怎么给人看见](gui.md)。
 
@@ -85,4 +124,4 @@ AI 工作应成为一等任务，而不是另一套聊天私货。建议字段�
 
 ## 幂等
 
-同一次提交重复送出，只应保留一件工作。现在提交用的幂等键仍带时间成分，还不能当成业务幂等已经成立。舰队要求见 [舰队](fleet.md)。
+同一次提交重复送出，只应保留一件工作。不同批次即使输入相同也要独立执行时，使用不同的显式工作键。舰队要求见 [舰队](fleet.md)。

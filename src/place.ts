@@ -1,4 +1,5 @@
 // 按程序标记在集群里找节点。找不到就给出给提交者的说明。
+import { hasResources, resourceText, validateResources, type Capacity, type Resources } from "./resources.ts";
 
 export type UiMode = "desktop";
 export type UiTransport = "local" | "vnc" | "webrtc" | "rdp";
@@ -21,6 +22,9 @@ export type Program = {
   runtime?: string;
   module?: string;
   command?: string[];
+  resources?: Resources;
+  /** stardust 单次执行时限，单位秒。 */
+  timeoutSec?: number;
   /** 桌面 GUI；声明后按 uiTransport 与节点能力匹配。 */
   ui?: UiMode;
   uiTransport?: UiTransport;
@@ -32,6 +36,7 @@ export type Node = {
   arch: string;
   wasm: boolean;
   gui?: GuiCapability;
+  capacity?: Capacity;
 };
 
 export function hostOs(platform = process.platform): string {
@@ -78,6 +83,10 @@ export function nodeSupportsTransport(node: Node, transport: UiTransport): boole
 }
 
 export function fits(program: Program, node: Node): boolean {
+  if (program.resources !== undefined) {
+    validateResources(program.resources);
+    if (!hasResources(node.capacity, program.resources)) return false;
+  }
   const need = needOf(program);
   const osOk = need.os === "any" || node.os === need.os;
   const archOk = need.arch === "any" || node.arch === need.arch;
@@ -88,6 +97,7 @@ export function fits(program: Program, node: Node): boolean {
 }
 
 export function select(program: Program, nodes: Node[]): Node | null {
+  if (!nodes.length && program.resources !== undefined) validateResources(program.resources);
   return nodes.find((node) => fits(program, node)) ?? null;
 }
 
@@ -97,7 +107,8 @@ export function explain(program: Program, nodes: Node[]): string | null {
     const gui = node.gui
       ? ` gui=${(["local", "vnc", "webrtc", "rdp"] as const).filter((k) => node.gui?.[k]).join("|") || "无"}`
       : "";
-    return `${node.id} ${node.os}/${node.arch}${node.wasm ? " wasm" : ""}${gui}`;
+    const capacity = program.resources ? ` ${node.capacity ? resourceText(node.capacity) : "未上报资源"}` : "";
+    return `${node.id} ${node.os}/${node.arch}${node.wasm ? " wasm" : ""}${gui}${capacity}`;
   }).join("，");
   const here = have.length > 0 ? have : "无";
   if (wantWasm(program) && !nodes.some((node) => node.wasm)) {
@@ -112,5 +123,8 @@ export function explain(program: Program, nodes: Node[]): string | null {
     return `这份程序 ${program.name} 要桌面 GUI（${t}）。集群里没有支持这种外送的节点，现在不能跑。\n当前节点：${here}。`;
   }
   const need = needOf(program);
+  if (program.resources) {
+    return `这份程序 ${program.name} 需要同一台 ${need.os}/${need.arch} 工人满足 ${resourceText(program.resources)}，没有符合条件的在线工人。\n当前节点：${here}。`;
+  }
   return `这份程序 ${program.name} 需要 ${need.os}/${need.arch}。集群里没有这种节点，现在不能跑。\n当前节点：${here}。`;
 }

@@ -27,6 +27,7 @@ import { cargoLine, taskStateLine } from "../src/status-view.ts";
 import { inferState, isVerified, type FileRef, type TaskRecord } from "../src/task-record.ts";
 import { foldStardustStatus, type MosTaskState } from "../src/task-state.ts";
 import { gatewayAllowed } from "../src/gateway-auth.ts";
+import { parseBatchJobs } from "../src/submit-batch.ts";
 
 const root = path.resolve(process.env.MOS_ROOT ?? path.join(import.meta.dir, ".."));
 const port = Number(process.env.CLIENT_PORT ?? "9780");
@@ -42,6 +43,7 @@ const neoConfig = process.env.MOS_NEO_CONFIG?.trim()
 const recentUploads: { bucket: string; key: string; bytes: number; at: string; mime?: string; name?: string }[] = [];
 const gatewayStartedAt = Date.now();
 const gatewayToken = env.MOS_GATEWAY_TOKEN?.trim() ?? "";
+let batchActive = false;
 
 function json(data: unknown, status = 200): Response {
   return new Response(JSON.stringify(data), {
@@ -587,21 +589,23 @@ async function submitProgram(
     }
   }
 
-  const proc = Bun.spawn(["bun", path.join(root, "src/operate.ts")], {
-    cwd: root,
-    stdin: "pipe",
-    stdout: "pipe",
-    stderr: "pipe",
-  });
-  proc.stdin.write(JSON.stringify({
+  return callOperate({
     op: "submit",
     program: programPath,
     idempotencyKey: opts?.idempotencyKey,
     inputs: opts?.inputs,
     files: opts?.files,
     ...(opts?.wait ? { wait: true } : {}),
-  }));
-  proc.stdin.end();
+  });
+}
+
+async function callOperate(payload: object): Promise<{ ok: boolean; status: number; body: unknown }> {
+  const proc = Bun.spawn(["bun", path.join(root, "src/operate.ts")], {
+    cwd: root,
+    stdin: new Blob([JSON.stringify(payload)]),
+    stdout: "pipe",
+    stderr: "pipe",
+  });
   const [stdout, stderr] = await Promise.all([
     new Response(proc.stdout).text(),
     new Response(proc.stderr).text(),
@@ -1130,6 +1134,27 @@ const server = Bun.serve({
           return json(JSON.parse(text));
         } catch {
           return json({ message: text });
+        }
+      }
+      if (url.pathname === "/api/submit-batch" && req.method === "POST") {
+        let jobs;
+        try {
+          const body = await req.json() as { jobs?: unknown } | null;
+          jobs = parseBatchJobs(body?.jobs);
+        } catch (err) {
+          return json({ error: err instanceof Error ? err.message : String(err) }, 400);
+        }
+        if (batchActive) {
+          const response = json({ error: "本网关已有一批任务正在提交，请用相同幂等键稍后重试。" }, 429);
+          response.headers.set("retry-after", "1");
+          return response;
+        }
+        batchActive = true;
+        try {
+          const result = await callOperate({ op: "submit-batch", jobs });
+          return json(result.body, result.status);
+        } finally {
+          batchActive = false;
         }
       }
       if (url.pathname === "/api/submit" && req.method === "POST") {

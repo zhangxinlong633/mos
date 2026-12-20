@@ -1,4 +1,5 @@
 import { createHash } from "node:crypto";
+import { resourceText, type Resources } from "./resources.ts";
 import type { FileRef } from "./task-record.ts";
 
 function refLine(ref: FileRef): string {
@@ -9,6 +10,8 @@ function refLine(ref: FileRef): string {
 export function businessIdempotencyKey(input: {
   program: string;
   explicit?: string;
+  resources?: Resources;
+  timeoutSec?: number;
   inputs?: FileRef[];
   files?: FileRef[];
 }): string {
@@ -16,6 +19,8 @@ export function businessIdempotencyKey(input: {
   if (explicit) return explicit;
   const parts = [
     input.program,
+    ...(input.resources ? [`resources:${resourceText(input.resources)}`] : []),
+    ...(input.timeoutSec !== undefined ? [`timeoutSec:${input.timeoutSec}`] : []),
     ...(input.inputs ?? []).map(refLine),
     "->",
     ...(input.files ?? []).map(refLine),

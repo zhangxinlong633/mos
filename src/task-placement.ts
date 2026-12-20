@@ -1,4 +1,6 @@
-import { needOf, wantWasm, type Node, type Program } from "./place.ts";
+import { createHash } from "node:crypto";
+import { explain, fits, needOf, wantWasm, type Node, type Program } from "./place.ts";
+import type { Capacity } from "./resources.ts";
 
 export type WorkerHeartbeat = {
   id: string;
@@ -7,10 +9,57 @@ export type WorkerHeartbeat = {
   labels?: string[] | null;
 };
 
-/** stardust 队列只按单个标签精确匹配，任务和工人都使用同一套标签约定。 */
-export function taskLabel(program: Program): string {
+/** 队列只精确匹配一个标签。按实际规格分组，不枚举所有资源下限。 */
+function capacityLabel(node: Node, runtime: string, capacity: Capacity): string {
+  const { cpu, memoryMiB, gpu } = capacity;
+  const label = `mos.cap.${runtime}.${node.os}.${node.arch}.${cpu}.${memoryMiB}.${gpu}`;
+  if (label.length > 64 || !/^[\w.-]+$/.test(label)) throw new Error("资源规格超过 stardust 标签限制。");
+  return label;
+}
+
+function parseCapacityLabel(label: string): Node | null {
+  if (label.length > 64) return null;
+  const match = /^mos\.cap\.(native|wasm)\.([\w-]+)\.([\w-]+)\.([1-9]\d*)\.([1-9]\d*)\.(0|[1-9]\d*)$/.exec(label);
+  if (!match) return null;
+  const [, runtime, os, arch] = match;
+  const [cpu, memoryMiB, gpu] = match.slice(4).map(Number);
+  if (![cpu, memoryMiB, gpu].every(Number.isSafeInteger)) return null;
+  return { id: label, os, arch, wasm: runtime === "wasm", capacity: { cpu, memoryMiB, gpu } };
+}
+
+/** 幂等命中时按原任务标签校验，不假定两次提交期间工人列表不变。 */
+export function acceptsCapacityLabel(program: Program, label?: string): boolean {
+  const spec = label && parseCapacityLabel(label);
+  return !!spec && spec.wasm === wantWasm(program) && fits(program, spec);
+}
+
+export function taskLabel(program: Program, selected?: Node): string {
+  const runtime = wantWasm(program) ? "wasm" : "native";
+  if (program.resources !== undefined) {
+    if (!selected?.capacity || !fits(program, selected)) throw new Error("资源任务缺少符合条件的工人。");
+    return capacityLabel(selected, runtime, selected.capacity);
+  }
   const need = needOf(program);
-  return `mos.task.${wantWasm(program) ? "wasm" : "native"}.${need.os}.${need.arch}`;
+  return `mos.task.${runtime}.${need.os}.${need.arch}`;
+}
+
+/** 预检与提交共用。异构集群按工作键分散到各规格，避免永远选中第一台。 */
+export function planPlacement(program: Program, nodes: Node[], key: string) {
+  const matches = nodes.filter((node) => fits(program, node)).sort((a, b) => a.id < b.id ? -1 : a.id > b.id ? 1 : 0);
+  const workers = matches.map((node) => ({
+    id: node.id, capacity: node.capacity, label: taskLabel(program, node),
+  }));
+  const index = workers.length && program.resources
+    ? createHash("sha256").update(key).digest().readUInt32BE(0) % workers.length
+    : 0;
+  const label = workers[index]?.label ?? null;
+  return {
+    label,
+    matched: workers.length,
+    claimable: workers.filter((worker) => worker.label === label).length,
+    workers,
+    reason: label ? null : explain(program, nodes),
+  };
 }
 
 /** 同时给出可查询的节点元数据与所有可领取的任务标签。 */
@@ -19,6 +68,7 @@ export function workerLabels(node: Node): string[] {
   if (node.wasm) labels.push("mos.node.wasm.1");
   const runtimes = node.wasm ? ["native", "wasm"] : ["native"];
   for (const runtime of runtimes) {
+    if (node.capacity) labels.push(capacityLabel(node, runtime, node.capacity));
     for (const os of [node.os, "any"]) {
       for (const arch of [node.arch, "any"]) {
         labels.push(`mos.task.${runtime}.${os}.${arch}`);
@@ -32,10 +82,17 @@ export function workerLabels(node: Node): string[] {
 export function nodeFromWorker(worker: WorkerHeartbeat): Node | null {
   if (!worker.id || worker.stale || worker.drain) return null;
   const labels = worker.labels ?? [];
+  if (!Array.isArray(labels) || !labels.every((item) => typeof item === "string")) return null;
   const os = valueAfter(labels, "mos.node.os.");
   const arch = valueAfter(labels, "mos.node.arch.");
-  if (!os || !arch) return null;
-  return { id: worker.id, os, arch, wasm: labels.includes("mos.node.wasm.1") };
+  if (!os || !arch || !/^[\w-]+$/.test(os) || !/^[\w-]+$/.test(arch)) return null;
+  const node = { id: worker.id, os, arch, wasm: labels.includes("mos.node.wasm.1") };
+  const prefix = `mos.cap.native.${os}.${arch}.`;
+  const specs = labels.filter((label) => label.startsWith(prefix));
+  const capacity = specs.length === 1 ? parseCapacityLabel(specs[0])?.capacity : undefined;
+  if (!capacity) return node;
+  if (node.wasm && !labels.includes(capacityLabel(node, "wasm", capacity))) return node;
+  return { ...node, capacity };
 }
 
 function valueAfter(labels: string[], prefix: string): string | null {

@@ -1,5 +1,6 @@
 import { forkProgram } from "./fork.ts";
 import { hostArch, hostOs, wantWasm, type Node, type Program } from "./place.ts";
+import { hostCapacity } from "./resources.ts";
 
 const root = import.meta.dir + "/..";
 const programPath = process.argv[2] ?? `${root}/programs/echo.json`;
@@ -9,6 +10,7 @@ const nodes: Node[] = [{
   os: hostOs(),
   arch: hostArch(),
   wasm: process.env.WASM === "1",
+  capacity: hostCapacity(),
 }];
 const needOs = program.os ?? "linux";
 const needArch = program.arch ?? "any";

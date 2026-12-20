@@ -9,6 +9,9 @@ set -a
 . "$ROOT/config/system.env"
 set +a
 
+# 资源配置非法时，在拉起任何服务前退出。
+MOS_WORKER_LABELS="$(WASM="${WASM:-0}" bun "$ROOT/scripts/worker-labels.ts")"
+
 mkdir -p "$ROOT/var/log" "$ROOT/$RECORD_DIR" "$ROOT/$S3DFS_INDEX_DIR" "$ROOT/$S3DFS_BLOCK_DIR" "$ROOT/var/run"
 if [ -f "$ROOT/var/run/up.pid" ]; then
   busy=0
@@ -105,7 +108,6 @@ wait_http "http://127.0.0.1:$S3DFS_API_PORT/_s3dfs/health" || fail
 S3DFS_API_URL="http://127.0.0.1:$S3DFS_API_PORT"
 LOCAL_QUEUE_PEER="$STARDUST_WORKER_ID=${MOS_QUEUE_ADVERTISE:-http://127.0.0.1:$STARDUST_QUEUE_PORT}"
 QUEUE_PEERS="$LOCAL_QUEUE_PEER${MOS_QUEUE_PEERS:+,$MOS_QUEUE_PEERS}"
-MOS_WORKER_LABELS="$(WASM="${WASM:-0}" bun "$ROOT/scripts/worker-labels.ts")"
 # 队列只在 worker 进程里。api 用另一个节点名，把任务推到这台 worker。
 (
   export S3DFS_API_URL="$S3DFS_API_URL"

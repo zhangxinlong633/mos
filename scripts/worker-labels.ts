@@ -1,11 +1,16 @@
 // 输出本机 stardust worker 应声明的 Mos 能力标签，由启动脚本放入 STARDUST_LABELS。
 import { hostArch, hostOs } from "../src/place.ts";
+import { hostCapacity } from "../src/resources.ts";
 import { workerLabels } from "../src/task-placement.ts";
 
+if (process.env.STARDUST_LABELS?.split(",").some((label) => label.trim().startsWith("mos.cap."))) {
+  throw new Error("mos.cap. 由 Mos 自动生成，请用 MOS_CPU、MOS_MEMORY_MIB、MOS_GPU 配置容量。");
+}
 const labels = workerLabels({
   id: process.env.STARDUST_WORKER_ID || "local",
   os: hostOs(),
   arch: hostArch(),
   wasm: process.env.WASM === "1",
+  capacity: hostCapacity(),
 });
 console.log(labels.join(","));

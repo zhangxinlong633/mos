@@ -172,7 +172,8 @@ export async function submitTask(env: SystemEnv, namespace: string, input: {
   command?: string[];
   env?: Record<string, string>;
   label?: string;
-}): Promise<{ job?: { id?: string; logKey?: string; resultKey?: string; status?: string }; created?: boolean }> {
+  timeoutSec?: number;
+}): Promise<{ job?: { id?: string; logKey?: string; resultKey?: string; status?: string; label?: string; timeoutSec?: number }; created?: boolean }> {
   const res = await fetch(`${serviceOrigin(env, "stardust")}/v1/jobs`, {
     method: "POST",
     headers: { "content-type": "application/json", ...auth(env) },
@@ -180,28 +181,32 @@ export async function submitTask(env: SystemEnv, namespace: string, input: {
   });
   const text = await res.text();
   if (!res.ok) throw new Error(text || `任务没有提交到 ${namespace}`);
-  return JSON.parse(text) as { job?: { id?: string; logKey?: string; resultKey?: string; status?: string }; created?: boolean };
+  return JSON.parse(text);
 }
 
 /** 读取工人心跳。是否匹配由 Mos 能力标签判断，原始状态仍留在 stardust。 */
-export async function listWorkers(env: SystemEnv): Promise<WorkerHeartbeat[]> {
-  const res = await fetch(`${serviceOrigin(env, "stardust")}/v1/workers`, { headers: auth(env) });
+export async function listWorkers(env: SystemEnv, signal?: AbortSignal): Promise<WorkerHeartbeat[]> {
+  const res = await fetch(`${serviceOrigin(env, "stardust")}/v1/workers`, { headers: auth(env), signal });
   const text = await res.text();
   if (!res.ok) throw new Error(text || "工人没有列出来");
   const body = JSON.parse(text) as { workers?: WorkerHeartbeat[] };
   return Array.isArray(body.workers) ? body.workers : [];
 }
 
-export async function waitTask(env: SystemEnv, id: string, attempts = 40): Promise<{ status: string }> {
+export type JobProgress = { status?: string; exitCode?: number | null; lastError?: string | null };
+
+export async function waitTask(env: SystemEnv, id: string, attempts = 40): Promise<JobProgress & { waitTimedOut?: boolean }> {
+  let last: JobProgress = {};
   for (let i = 0; i < attempts; i += 1) {
-    const got = await getTask(env, id) as { job?: { status?: string } };
-    const status = got.job?.status ?? "";
+    const got = await getTask(env, id) as { job?: JobProgress };
+    last = got.job ?? {};
+    const status = last.status;
     if (status === "succeeded" || status === "failed" || status === "cancelled" || status === "rejected") {
-      return { status };
+      return last;
     }
     await Bun.sleep(250);
   }
-  return { status: "timeout" };
+  return { ...last, waitTimedOut: true };
 }
 
 export async function listTasks(env: SystemEnv, namespace: string): Promise<unknown> {
