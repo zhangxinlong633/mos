@@ -3,6 +3,7 @@ import {
   HEAD_KEY,
   MemberConflictError,
   changeMember,
+  decideCapacity,
   decideJoin,
   decideStatus,
   logKey,
@@ -183,6 +184,32 @@ describe("增量拉取", () => {
     await join(store, "n3");
     store.data.delete(logKey(2));
     expect(await pullMemberTable(store, cached)).toEqual(await readMemberTable(store));
+  });
+});
+
+describe("核定容量", () => {
+  const big = { cpu: 8, memoryMiB: 16384, gpu: 8 };
+  test("首次登记记下探测值；之后改了探测值也不动核定值，只更新上报值", async () => {
+    const store = new MemoryStore();
+    expect((await join(store, "g1", { reportedCapacity: { cpu: 8, memoryMiB: 16384, gpu: 0 } })).member?.capacity).toEqual({
+      cpu: 8,
+      memoryMiB: 16384,
+      gpu: 0,
+    });
+    const again = await join(store, "g1", { reportedCapacity: big });
+    expect(again.member?.capacity).toEqual({ cpu: 8, memoryMiB: 16384, gpu: 0 });
+    expect(again.member?.reportedCapacity).toEqual(big);
+  });
+
+  test("运维只能下调；accept 接受最近一次探测值", async () => {
+    const store = new MemoryStore();
+    await join(store, "g1", { reportedCapacity: big });
+    const lowered = await changeMember(store, "g1", (c) => decideCapacity(c, "g1", { gpu: 4 }));
+    expect(lowered.member?.capacity).toEqual({ cpu: 8, memoryMiB: 16384, gpu: 4 });
+    await expect(changeMember(store, "g1", (c) => decideCapacity(c, "g1", { gpu: 9 }))).rejects.toThrow("只能下调");
+    const accepted = await changeMember(store, "g1", (c) => decideCapacity(c, "g1", "accept"));
+    expect(accepted.member?.capacity).toEqual(big);
+    expect((await changeMember(store, "g1", (c) => decideCapacity(c, "g1", "accept"))).changed).toBe(false);
   });
 });
 

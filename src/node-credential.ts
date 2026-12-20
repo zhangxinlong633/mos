@@ -5,6 +5,8 @@
 import { createPrivateKey, createPublicKey, generateKeyPairSync, type KeyObject } from "node:crypto";
 import { chmodSync, existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import path from "node:path";
+import type { Member } from "./membership.ts";
+import { workerLabels } from "./task-placement.ts";
 import {
   issueCredential,
   publicKeyToBase64,
@@ -72,18 +74,35 @@ export function credentialDays(env: Record<string, string | undefined>): number 
 
 export function issueNodeCredential(
   ca: KeyObject,
-  input: { nodeId: string; publicKey: string; now: number; days: number },
+  input: { nodeId: string; publicKey: string; now: number; days: number; labels?: string[] },
 ): NodeCredential {
   return issueCredential(ca, {
     nodeId: input.nodeId,
     publicKey: input.publicKey,
     issuedAt: input.now,
     expiresAt: input.now + input.days * DAY,
+    ...(input.labels ? { labels: input.labels } : {}),
   });
 }
 
-/** 还剩不到 1/4 有效期，或公钥换了，就该重签。 */
-export function needsRenewal(cred: NodeCredential | null, publicKey: string, now: number): boolean {
+/**
+ * 凭证允许的标签：按核定容量生成的 Mos 标签，加上运维自己配的标签。
+ * 没有核定容量（旧成员）时不限，返回 undefined。
+ */
+export function credentialLabels(member: Member): string[] | undefined {
+  if (!member.capacity || !member.platform) return undefined;
+  const mos = workerLabels({ id: member.id, ...member.platform, capacity: member.capacity });
+  return [...new Set([...mos, ...(member.extraLabels ?? [])])].sort();
+}
+
+/** 还剩不到 1/4 有效期，或公钥、允许的标签变了，就该重签。 */
+export function needsRenewal(
+  cred: NodeCredential | null,
+  publicKey: string,
+  now: number,
+  labels?: string[],
+): boolean {
   if (!cred || cred.publicKey !== publicKey) return true;
+  if (JSON.stringify(cred.labels) !== JSON.stringify(labels)) return true;
   return cred.expiresAt - now < (cred.expiresAt - cred.issuedAt) / 4;
 }

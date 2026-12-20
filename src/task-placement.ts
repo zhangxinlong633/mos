@@ -115,3 +115,32 @@ function valueAfter(labels: string[], prefix: string): string | null {
   const found = labels.find((label) => label.startsWith(prefix));
   return found ? found.slice(prefix.length) || null : null;
 }
+
+/** 派发按成员表的核定容量计：逐项取上报和核定的较小者。没有核定值时原样返回。 */
+export function capToApproved(node: Node, approved: Capacity | undefined): Node {
+  if (!approved || !node.capacity) return node;
+  const capped = {
+    cpu: Math.min(node.capacity.cpu, approved.cpu),
+    memoryMiB: Math.min(node.capacity.memoryMiB, approved.memoryMiB),
+    gpu: Math.min(node.capacity.gpu, approved.gpu),
+  };
+  return { ...node, capacity: capped };
+}
+
+/** 心跳里上报的容量和核定值不一样的在线工人。 */
+export function capacityMismatches(
+  workers: WorkerHeartbeat[],
+  approved: Map<string, Capacity>,
+): { id: string; reported: Capacity; approved: Capacity }[] {
+  const out: { id: string; reported: Capacity; approved: Capacity }[] = [];
+  for (const worker of workers) {
+    const node = nodeFromWorker(worker);
+    const want = node && approved.get(node.id);
+    if (!node?.capacity || !want) continue;
+    const { cpu, memoryMiB, gpu } = node.capacity;
+    if (cpu !== want.cpu || memoryMiB !== want.memoryMiB || gpu !== want.gpu) {
+      out.push({ id: node.id, reported: node.capacity, approved: want });
+    }
+  }
+  return out;
+}

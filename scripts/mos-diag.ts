@@ -7,6 +7,9 @@ import { existsSync } from "node:fs";
 import { resolve } from "node:path";
 import { getRecord, listTasks, listWorkers, openClient, s3dfsHealth, scanRecordKeys, serviceOrigin } from "../src/client.ts";
 import { summarizeWorkers } from "../src/worker-health.ts";
+import { memberStore } from "../src/member-store.ts";
+import { capacityText, readMemberTable, sameCapacity, type Member } from "../src/membership.ts";
+import { capacityMismatches } from "../src/task-placement.ts";
 import { formatAuditLine, sortAuditEntries, type AuditEntry } from "../src/audit.ts";
 import { isRetired, isStale, type NodeIdentity } from "../src/node-identity.ts";
 
@@ -241,12 +244,24 @@ async function diagTasks(): Promise<string[]> {
     listErr = err instanceof Error ? err.message : String(err);
   }
   const interesting = jobs.filter((j) => j.status === "failed" || j.status === "cancelled" || j.status === "rejected").slice(0, 5);
-  const fleet = await listWorkers(env, AbortSignal.timeout(5000)).then(summarizeWorkers).catch(() => null);
+  const rawWorkers = await listWorkers(env, AbortSignal.timeout(5000)).catch(() => null);
+  const fleet = rawWorkers ? summarizeWorkers(rawWorkers) : null;
+  const memberList: Member[] = await readMemberTable(memberStore(env)).then((t) => t.members).catch(() => []);
+  const approved = new Map(memberList.flatMap((m) => (m.capacity ? [[m.id, m.capacity] as const] : [])));
+  // 心跳里上报的不符（绕过 up.sh 改标签），加上本机探测值和核定值不符（改了 MOS_GPU 或真的加了卡）。
+  const drift = rawWorkers ? capacityMismatches(rawWorkers, approved) : [];
+  for (const m of memberList) {
+    if (m.status === "retired" || !m.capacity || !m.reportedCapacity || sameCapacity(m.capacity, m.reportedCapacity)) continue;
+    if (!drift.some((d) => d.id === m.id)) drift.push({ id: m.id, reported: m.reportedCapacity, approved: m.capacity });
+  }
   const fleetLines = fleet
     ? [
       line("工人状态", `在线 ${fleet.online}（满载 ${fleet.busy}） · 离线 ${fleet.offline} · 排空 ${fleet.draining}`),
       ...(fleet.skewed.length
         ? [line("时钟偏差", `${c.red}${fleet.skewed.map((w) => `${w.id} ${w.skewMs > 0 ? "快" : "慢"} ${Math.round(Math.abs(w.skewMs) / 1000)} 秒`).join(" · ")}${c.reset}（在线判断不受影响，但请对时）`)]
+        : []),
+      ...(drift.length
+        ? [line("容量不符", `${c.red}${drift.map((d) => `${d.id} 上报 ${capacityText(d.reported)}，核定 ${capacityText(d.approved)}`).join(" · ")}${c.reset}（派发按核定值计；确实加了卡用 mos-member capacity <编号> accept）`)]
         : []),
       ...(fleet.unverified.length
         ? [line("未认证", `${c.red}${fleet.unverified.map((w) => `${w.id}（${w.reason}）`).join(" · ")}${c.reset}（按离线算，不能领取）`)]

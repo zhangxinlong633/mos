@@ -116,6 +116,8 @@ bun "$ROOT/scripts/mos-member.ts" join || {
   "$ROOT/scripts/down.sh" >/dev/null 2>&1 || true
   exit 1
 }
+# 工人按成员表里的核定容量声明标签，不按本机探测值。
+MOS_WORKER_LABELS="$(WASM="${WASM:-0}" bun "$ROOT/scripts/mos-member.ts" labels)" || fail
 
 S3DFS_API_URL="http://127.0.0.1:$S3DFS_API_PORT"
 QUEUE_PEERS="$MOS_QUEUE_PEER_LIST"

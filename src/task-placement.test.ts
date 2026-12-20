@@ -2,7 +2,7 @@ import { describe, expect, test } from "bun:test";
 import { JobStore } from "../deps/stardust/packages/core/src/coord/store.ts";
 import { MemoryObjectStore } from "../deps/stardust/packages/core/src/s3/store.ts";
 import { fits, type Node, type Program } from "./place.ts";
-import { nodeFromWorker, taskLabel, workerLabels } from "./task-placement.ts";
+import { capToApproved, capacityMismatches, nodeFromWorker, taskLabel, workerLabels } from "./task-placement.ts";
 
 const linux: Node = { id: "w-linux", os: "linux", arch: "amd64", wasm: false };
 
@@ -74,5 +74,29 @@ describe("任务能力标签", () => {
     expect((await jobs.claim("linux-worker"))?.job.id).toBe(right.job.id);
     expect(await jobs.claim("linux-worker")).toBeNull();
     expect((await jobs.get(wrong.job.id))?.status).toBe("queued");
+  });
+});
+
+describe("核定容量", () => {
+  const node: Node = { id: "g1", os: "linux", arch: "x64", wasm: false, capacity: { cpu: 8, memoryMiB: 16384, gpu: 8 } };
+  test("派发按核定值计，逐项取较小者；没有核定值时原样", () => {
+    expect(capToApproved(node, { cpu: 16, memoryMiB: 16384, gpu: 0 }).capacity).toEqual({ cpu: 8, memoryMiB: 16384, gpu: 0 });
+    expect(capToApproved(node, undefined)).toBe(node);
+  });
+
+  test("挑出上报和核定不符的在线工人", () => {
+    const workers = [
+      { id: "g1", labels: workerLabels(node) },
+      { id: "g2", labels: workerLabels({ ...node, id: "g2", capacity: { cpu: 8, memoryMiB: 16384, gpu: 0 } }) },
+      { id: "g3", stale: true, labels: workerLabels({ ...node, id: "g3" }) },
+    ];
+    const approved = new Map([
+      ["g1", { cpu: 8, memoryMiB: 16384, gpu: 0 }],
+      ["g2", { cpu: 8, memoryMiB: 16384, gpu: 0 }],
+      ["g3", { cpu: 8, memoryMiB: 16384, gpu: 0 }],
+    ]);
+    expect(capacityMismatches(workers, approved)).toEqual([
+      { id: "g1", reported: { cpu: 8, memoryMiB: 16384, gpu: 8 }, approved: { cpu: 8, memoryMiB: 16384, gpu: 0 } },
+    ]);
   });
 });

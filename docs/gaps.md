@@ -14,6 +14,7 @@
 - 三个组件接受命名空间。不传时保持原来的键。Mos 调用时使用 `MOS_NAMESPACE`，默认 `mos`。
 - 成员表在系统命名空间 `mos-system` 里，带全局版本号和状态，`up.sh` 拉起时登记本机，`bun scripts/mos-member.ts list` 可看。同一编号被另一台机器占着时拒绝拉起。
 - 配了 `MOS_NODE_CA` 后，工人领取和心跳要带集群 CA 签发的节点凭证，未批准的机器不能领取，吊销后 10 秒内被拒。默认没开，`mos-diag tasks` 会标明。
+- 成员表记下每台的核定容量，派发按核定值计，凭证只允许核定规格的标签；改大 `MOS_GPU` 之类的上报不会多领，`mos-diag tasks` 标出容量不符。
 
 `scripts/up.sh` 拉起的是一个节点。记录和文件的副本按单机收成 1。
 
@@ -24,7 +25,7 @@
 | 任务单 | `src/operate.ts` 已提交到 stardust，并带上 `mos`。日志和结果在 s3dfs | 本机 `var/jobs.json` 不再是任务单 |
 | 任务状态 | 统一状态机在 `src/task-state.ts`：stardust 的成功先落 `verifying`，结果与业务文件核实后才 `succeeded` | 记录字段见 [提交合同](contract.md) |
 | 记录 | 提交时写入 `task/<id>`，含 `state`/`verified`/`inputs`/`outputs` | 授权仍只有本机令牌，没有单独的授权记录 |
-| 调度身份 | worker 心跳带 Mos 能力标签；Mos 从 stardust 的在线工人判断并给任务加标签 | 成员表记了每台机器的地址和状态，但派发和各组件的对端还不读它 |
+| 调度身份 | worker 心跳带 Mos 能力标签；Mos 从 stardust 的在线工人判断并给任务加标签 | 成员表记了每台机器的地址、状态和核定容量；派发按核定容量封顶，但各组件的对端还不读成员表 |
 | 统一审计 | 管理动作写 `audit/<时间戳>-<序号>`；`/api/audit` 与 `mos-diag audit` 可看 | 没有独立的审计存储与保留策略 |
 | 文件交接 | `file` 把整份文件写入 s3dfs 的 `mos`。拉起路径仍不挂 FUSE | s3dfs 的 FUSE 可以把桶挂成目录 |
 | 第二台机器 | 对得上的在线工人按标签领取，不对的系统不能领取 | 两端队列地址、共享存储和网络仍要配置，仓库尚无自动组网 |

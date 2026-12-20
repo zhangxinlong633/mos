@@ -31,7 +31,10 @@ import {
   type Node,
   type Program,
 } from "./place.ts";
-import { acceptsCapacityLabel, nodeFromWorker, planPlacement, taskLabel, type WorkerHeartbeat } from "./task-placement.ts";
+import { acceptsCapacityLabel, capToApproved, nodeFromWorker, planPlacement, taskLabel, type WorkerHeartbeat } from "./task-placement.ts";
+import { memberStore } from "./member-store.ts";
+import { pullMemberTable, type MemberTable } from "./membership.ts";
+import type { Capacity } from "./resources.ts";
 import { s3dfsReadyMessage } from "./ready.ts";
 import {
   buildTaskRecord,
@@ -127,6 +130,17 @@ export function createOperator(opts: {
     opts.workersTtlMs ?? 2_000,
   );
 
+  // 成员表按版本号增量拉取，版本没变只花一次请求；读不到时不按核定值压，凭证仍会拦。
+  let members: MemberTable | null = null;
+  const approvedCapacity = batchSnapshot(async (): Promise<Map<string, Capacity>> => {
+    try {
+      members = await pullMemberTable(memberStore(env), members);
+    } catch {
+      // 记录服务不在时沿用上一份。
+    }
+    return new Map((members?.members ?? []).flatMap((m) => (m.capacity ? [[m.id, m.capacity] as const] : [])));
+  }, opts.workersTtlMs ?? 2_000);
+
   async function knownNodes(
     program: Program,
     liveOnly: boolean,
@@ -134,11 +148,13 @@ export function createOperator(opts: {
   ): Promise<Node[]> {
     try {
       const workers = await readWorkers();
+      const approved = await approvedCapacity();
       if (liveOnly || workers.some((w) => Array.isArray(w.labels) && w.labels.some((label) => label.startsWith("mos.node.")))) {
         const nodes = new Map<string, Node>();
         for (const worker of workers) {
-          const node = nodeFromWorker(worker);
-          if (!node) continue;
+          const reported = nodeFromWorker(worker);
+          if (!reported) continue;
+          const node = capToApproved(reported, approved.get(reported.id));
           if (liveOnly && fits(program, node) && !worker.labels?.includes(taskLabel(program, node))) continue;
           nodes.set(node.id, node);
         }

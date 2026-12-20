@@ -4,6 +4,9 @@
  *       bun scripts/mos-member.ts join                 登记本机（up.sh 调用）
  *       bun scripts/mos-member.ts credential           本机凭证缺失或快过期时签发（up.sh 在 stardust 起来后调用）
  *       bun scripts/mos-member.ts approve|drain|activate|retire <编号>
+ *       bun scripts/mos-member.ts capacity <编号> accept|cpu=N memoryMiB=N gpu=N
+ *                                                    改核定容量：接受最近一次探测值，或下调某几项
+ *       bun scripts/mos-member.ts labels               按核定容量输出本机工人该声明的标签（up.sh 调用）
  *       bun scripts/mos-member.ts renew                给快过期的在册成员重签凭证
  *       bun scripts/mos-member.ts ca                   生成集群 CA，打印要写进 MOS_NODE_CA 的公钥
  *       bun scripts/mos-member.ts watch [秒]            按版本号增量拉取，有变化就打印
@@ -15,10 +18,15 @@ import { resolve } from "node:path";
 import { getNodeCredential, openClient, putNodeCredential, revokeNode } from "../src/client.ts";
 import { clusterLayout } from "../src/cluster-config.ts";
 import { auditMemberChange, auditMemberEvent, memberStore } from "../src/member-store.ts";
+import { hostArch, hostOs } from "../src/place.ts";
+import { hostCapacity, type Capacity } from "../src/resources.ts";
+import { capToApproved, workerLabels } from "../src/task-placement.ts";
 import {
   MemberConflictError,
   STATUS_LABEL,
+  capacityText,
   changeMember,
+  decideCapacity,
   decideJoin,
   decideStatus,
   hostFingerprint,
@@ -31,6 +39,7 @@ import {
 import {
   caKeyFile,
   credentialDays,
+  credentialLabels,
   issueNodeCredential,
   loadCa,
   loadOrCreateKey,
@@ -70,7 +79,11 @@ function gitVersion(): string {
 
 function line(m: Member): string {
   const addr = Object.entries(m.addresses).map(([k, v]) => `${k}=${v}`).join(" ");
-  return `${m.id.padEnd(16)} ${STATUS_LABEL[m.status].padEnd(4)} ${m.hostname.padEnd(20)} rev ${String(m.rev).padEnd(5)} ${m.roles.join(",")}  ${addr}`;
+  const cap = m.capacity ? `  核定 ${capacityText(m.capacity)}` : "";
+  const drift = m.capacity && m.reportedCapacity && capacityText(m.capacity) !== capacityText(m.reportedCapacity)
+    ? `（探测 ${capacityText(m.reportedCapacity)}）`
+    : "";
+  return `${m.id.padEnd(16)} ${STATUS_LABEL[m.status].padEnd(4)} ${m.hostname.padEnd(20)} rev ${String(m.rev).padEnd(5)} ${m.roles.join(",")}  ${addr}${cap}${drift}`;
 }
 
 function print(table: MemberTable): void {
@@ -90,9 +103,10 @@ async function issueFor(member: Member, force: boolean): Promise<"issued" | "fre
   if (!member.publicKey) throw new Error(`${member.id} 没有登记节点公钥：在那台机器上开启节点认证后重新 up。`);
   const ca = requireCa();
   const now = Date.now();
+  const labels = credentialLabels(member);
   const current = await getNodeCredential<NodeCredential>(env, member.id);
-  if (!force && !needsRenewal(current, member.publicKey, now)) return "fresh";
-  const credential = issueNodeCredential(ca, { nodeId: member.id, publicKey: member.publicKey, now, days: credentialDays(env) });
+  if (!force && !needsRenewal(current, member.publicKey, now, labels)) return "fresh";
+  const credential = issueNodeCredential(ca, { nodeId: member.id, publicKey: member.publicKey, now, days: credentialDays(env), labels });
   await putNodeCredential(env, credential);
   await auditMemberEvent(env, {
     actor,
@@ -126,6 +140,9 @@ async function join(): Promise<void> {
       roles: ["record", "index", "block", "queue", "worker"],
       version: gitVersion(),
       publicKey,
+      platform: { os: hostOs(), arch: hostArch(), wasm: env.WASM === "1" },
+      reportedCapacity: hostCapacity(process.env),
+      extraLabels: (process.env.STARDUST_LABELS ?? "").split(",").map((l) => l.trim()).filter((l) => l && !l.startsWith("mos.")),
       approved,
       now: Date.now(),
     }),
@@ -197,6 +214,60 @@ async function setStatus(id: string | undefined, to: MemberStatus): Promise<void
   }
 }
 
+function parseCapacityArgs(rest: string[]): Partial<Capacity> | "accept" {
+  if (rest[0] === "accept") return "accept";
+  const out: Partial<Capacity> = {};
+  for (const arg of rest) {
+    const m = /^(cpu|memoryMiB|gpu)=(\d+)$/.exec(arg);
+    if (!m) throw new Error(`看不懂 ${arg}：写 accept，或 cpu=N memoryMiB=N gpu=N`);
+    out[m[1] as keyof Capacity] = Number(m[2]);
+  }
+  if (!Object.keys(out).length) throw new Error("用法：mos-member capacity <编号> accept|cpu=N memoryMiB=N gpu=N");
+  return out;
+}
+
+async function capacity(id: string | undefined, rest: string[]): Promise<void> {
+  if (!id) throw new Error("用法：mos-member capacity <编号> accept|cpu=N memoryMiB=N gpu=N");
+  const to = parseCapacityArgs(rest);
+  const change = await changeMember(store, id, (cur) => decideCapacity(cur, id, to));
+  const m = change.member!;
+  if (!change.changed) {
+    console.log(`${id} 的核定容量已经是 ${capacityText(m.capacity)}`);
+    return;
+  }
+  await auditMemberEvent(env, {
+    actor,
+    node: self,
+    action: "member.capacity",
+    id,
+    detail: { from: capacityText(change.previous?.capacity), to: capacityText(m.capacity), version: change.version },
+  });
+  console.log(`${id} 核定容量改为 ${capacityText(m.capacity)}（成员表版本 ${change.version}）。那台机器重新 up 后按新值声明标签。`);
+  if (authOn && m.publicKey && (m.status === "active" || m.status === "draining")) {
+    if (loadCa(root, env)) {
+      await issueFor(m, true);
+      console.log(`已按新容量给 ${id} 重签节点凭证`);
+    } else {
+      console.log(`本机没有集群 CA，到持有 CA 的机器上执行 mos-member renew，凭证才按新容量限制领取。`);
+    }
+  }
+}
+
+/** 本机工人该声明的标签：探测值按核定值压低。成员表读不到时按探测值，派发和凭证仍会按核定值拦。 */
+async function labels(): Promise<void> {
+  let approved: Capacity | undefined;
+  try {
+    approved = (await readMemberTable(store)).members.find((m) => m.id === self)?.capacity;
+  } catch {
+    approved = undefined;
+  }
+  const node = capToApproved(
+    { id: self, os: hostOs(), arch: hostArch(), wasm: env.WASM === "1", capacity: hostCapacity(process.env) },
+    approved,
+  );
+  console.log(workerLabels(node).join(","));
+}
+
 function ca(): void {
   const file = caKeyFile(root, env);
   const key = loadOrCreateKey(file);
@@ -228,6 +299,10 @@ try {
     await join();
   } else if (command === "credential") {
     await credential();
+  } else if (command === "capacity") {
+    await capacity(args[0], args.slice(1));
+  } else if (command === "labels") {
+    await labels();
   } else if (command === "renew") {
     await renew();
   } else if (command === "ca") {
@@ -237,7 +312,7 @@ try {
   } else if (command === "watch") {
     await watch(Number(args[0] ?? 2));
   } else {
-    throw new Error(`不认识的命令 ${command}。可用：list、join、credential、approve、drain、activate、retire、renew、ca、watch`);
+    throw new Error(`不认识的命令 ${command}。可用：list、join、credential、approve、drain、activate、retire、capacity、labels、renew、ca、watch`);
   }
 } catch (err) {
   console.error(err instanceof Error ? err.message : String(err));

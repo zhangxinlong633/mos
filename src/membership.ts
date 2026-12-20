@@ -7,6 +7,7 @@
  * head 里那一条还没落到 log 和 member 上。读者按版本号增量拉取。
  */
 import { createHash } from "node:crypto";
+import type { Capacity } from "./resources.ts";
 
 export const MEMBER_STATUSES = ["pending", "active", "draining", "retired"] as const;
 export type MemberStatus = (typeof MEMBER_STATUSES)[number];
@@ -33,6 +34,14 @@ export type Member = {
   version: string;
   /** 节点公钥（开启节点认证时），base64 的 SPKI DER。 */
   publicKey?: string;
+  /** 系统、架构、是否跑 Wasm，签发凭证时据此生成允许的标签。 */
+  platform?: { os: string; arch: string; wasm: boolean };
+  /** 核定容量：首次登记时的探测值，之后只由运维改。派发按它计。 */
+  capacity?: Capacity;
+  /** 最近一次登记时本机探测到的容量。 */
+  reportedCapacity?: Capacity;
+  /** 运维自己配的 STARDUST_LABELS（不含 mos. 开头的），凭证里一并允许。 */
+  extraLabels?: string[];
   joinedAt: number;
   status: MemberStatus;
   updatedAt: number;
@@ -213,6 +222,9 @@ export type JoinInput = {
   roles: MemberRole[];
   version: string;
   publicKey?: string;
+  platform?: { os: string; arch: string; wasm: boolean };
+  reportedCapacity?: Capacity;
+  extraLabels?: string[];
   /** 已获批准（比如写在 MOS_CLUSTER 里）的机器直接在册，否则待批。 */
   approved: boolean;
   now: number;
@@ -231,10 +243,14 @@ export function decideJoin(current: Member | null, input: JoinInput): Omit<Membe
     roles: [...input.roles].sort(),
     version: input.version,
     ...(input.publicKey ? { publicKey: input.publicKey } : {}),
+    ...(input.platform ? { platform: input.platform } : {}),
+    ...(input.reportedCapacity ? { reportedCapacity: input.reportedCapacity } : {}),
+    ...(input.extraLabels?.length ? { extraLabels: [...input.extraLabels].sort() } : {}),
   };
+  const firstCapacity = input.reportedCapacity ? { capacity: input.reportedCapacity } : {};
   const startStatus: MemberStatus = input.approved ? "active" : "pending";
-  if (!current) return { ...fresh, joinedAt: input.now, status: startStatus };
-  if (current.status === "retired") return { ...fresh, joinedAt: input.now, status: startStatus };
+  if (!current) return { ...fresh, ...firstCapacity, joinedAt: input.now, status: startStatus };
+  if (current.status === "retired") return { ...fresh, ...firstCapacity, joinedAt: input.now, status: startStatus };
   if (current.hostFingerprint !== input.hostFingerprint) {
     throw new MemberConflictError(current);
   }
@@ -244,10 +260,14 @@ export function decideJoin(current: Member | null, input: JoinInput): Omit<Membe
     current.hostname === fresh.hostname &&
     current.version === fresh.version &&
     current.publicKey === fresh.publicKey &&
+    JSON.stringify(current.platform) === JSON.stringify(fresh.platform) &&
+    JSON.stringify(current.reportedCapacity) === JSON.stringify(fresh.reportedCapacity) &&
+    JSON.stringify(current.extraLabels) === JSON.stringify(fresh.extraLabels) &&
     JSON.stringify(current.addresses) === JSON.stringify(fresh.addresses) &&
     JSON.stringify(current.roles) === JSON.stringify(fresh.roles);
   if (same) return null;
-  return { ...fresh, joinedAt: current.joinedAt, status };
+  const capacity = current.capacity ?? fresh.reportedCapacity;
+  return { ...fresh, ...(capacity ? { capacity } : {}), joinedAt: current.joinedAt, status };
 }
 
 export class MemberConflictError extends Error {
@@ -267,4 +287,43 @@ export function decideStatus(current: Member | null, id: string, to: MemberStatu
   }
   const { rev: _rev, updatedAt: _updatedAt, ...rest } = current;
   return { ...rest, status: to };
+}
+
+const CAPACITY_KEYS = ["cpu", "memoryMiB", "gpu"] as const;
+
+export function sameCapacity(a: Capacity | undefined, b: Capacity | undefined): boolean {
+  return !!a && !!b && CAPACITY_KEYS.every((key) => a[key] === b[key]);
+}
+
+export function capacityText(c: Capacity | undefined): string {
+  return c ? `cpu=${c.cpu} memoryMiB=${c.memoryMiB} gpu=${c.gpu}` : "未记录";
+}
+
+/**
+ * 改核定容量。只能下调到不超过本机最近一次探测值；
+ * 传 "accept" 表示接受最近一次探测值（加卡、换机后重新核定）。
+ */
+export function decideCapacity(
+  current: Member | null,
+  id: string,
+  to: Partial<Capacity> | "accept",
+): Omit<Member, "rev" | "updatedAt"> | null {
+  if (!current) throw new Error(`成员表里没有 ${id}。`);
+  const reported = current.reportedCapacity;
+  if (!reported) throw new Error(`${id} 没有上报过容量，先在那台机器上重新 up。`);
+  let next: Capacity;
+  if (to === "accept") {
+    next = { ...reported };
+  } else {
+    const base = current.capacity ?? reported;
+    next = { ...base, ...to };
+    for (const key of CAPACITY_KEYS) {
+      const n = next[key];
+      if (!Number.isSafeInteger(n) || n < (key === "gpu" ? 0 : 1)) throw new Error(`${key} 不合法。`);
+      if (n > reported[key]) throw new Error(`${key}=${n} 超过 ${id} 探测到的 ${reported[key]}，核定值只能下调。`);
+    }
+  }
+  if (sameCapacity(current.capacity, next)) return null;
+  const { rev: _rev, updatedAt: _updatedAt, ...rest } = current;
+  return { ...rest, capacity: next };
 }
