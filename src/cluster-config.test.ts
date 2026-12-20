@@ -179,4 +179,11 @@ describe("自动组网", () => {
       "a=http://h1:9750,b=http://h2:9750",
     );
   });
+
+  test("开了传输加密时对端和索引地址用 https", () => {
+    const { vars } = clusterLayout({ ...base, MOS_TLS: "1" }, "n9", [member("a", "10.0.0.1")]);
+    expect(vars.MOS_QUEUE_PEER_LIST).toBe("a=https://10.0.0.1:9750,n9=https://10.0.0.9:9750");
+    expect(vars.MOS_INDEX_URLS).toBe("https://10.0.0.9:9800");
+    expect(vars.MOS_TASK_S3_BASE).toBe("https://10.0.0.9:9000");
+  });
 });

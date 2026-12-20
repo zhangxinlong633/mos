@@ -34,6 +34,8 @@ export type Member = {
   version: string;
   /** 节点公钥（开启节点认证时），base64 的 SPKI DER。 */
   publicKey?: string;
+  /** 节点 TLS 公钥（开启传输加密时），base64 的 SPKI DER，P-256。集群 CA 按它签 TLS 证书。 */
+  tlsKey?: string;
   /** 系统、架构、是否跑 Wasm，签发凭证时据此生成允许的标签。 */
   platform?: { os: string; arch: string; wasm: boolean };
   /** 核定容量：首次登记时的探测值，之后只由运维改。派发按它计。 */
@@ -224,6 +226,7 @@ export type JoinInput = {
   roles: MemberRole[];
   version: string;
   publicKey?: string;
+  tlsKey?: string;
   platform?: { os: string; arch: string; wasm: boolean };
   reportedCapacity?: Capacity;
   extraLabels?: string[];
@@ -246,6 +249,7 @@ export function decideJoin(current: Member | null, input: JoinInput): Omit<Membe
     roles: [...input.roles].sort(),
     version: input.version,
     ...(input.publicKey ? { publicKey: input.publicKey } : {}),
+    ...(input.tlsKey ? { tlsKey: input.tlsKey } : {}),
     ...(input.platform ? { platform: input.platform } : {}),
     ...(input.reportedCapacity ? { reportedCapacity: input.reportedCapacity } : {}),
     ...(input.extraLabels?.length ? { extraLabels: [...input.extraLabels].sort() } : {}),
@@ -264,6 +268,7 @@ export function decideJoin(current: Member | null, input: JoinInput): Omit<Membe
     current.hostname === fresh.hostname &&
     current.version === fresh.version &&
     current.publicKey === fresh.publicKey &&
+    current.tlsKey === fresh.tlsKey &&
     JSON.stringify(current.platform) === JSON.stringify(fresh.platform) &&
     JSON.stringify(current.reportedCapacity) === JSON.stringify(fresh.reportedCapacity) &&
     JSON.stringify(current.extraLabels) === JSON.stringify(fresh.extraLabels) &&

@@ -15,7 +15,7 @@ try {
     const seeds = [...new Set([...parseSeeds(env.MOS_SEEDS, env.RECORD_PORT || "9820"), ...knownSeeds(resolve(import.meta.dir, "../var/mesh/seeds.json"))])];
     const self = `${env.MOS_ADVERTISE_HOST?.trim()}:${env.RECORD_PORT || "9820"}`;
     const read = await readSeedTable(env as Record<string, string>, seeds, self);
-    const { live, skipped } = await reachableMembers(read.members.filter((m) => m.id !== nodeId));
+    const { live, skipped } = await reachableMembers(env as Record<string, string>, read.members.filter((m) => m.id !== nodeId));
     known = live;
     source = skipped.length > 0 ? `${read.source}（连不上、没写进对端：${skipped.join(",")}）` : read.source;
   }

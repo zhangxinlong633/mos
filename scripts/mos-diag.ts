@@ -7,6 +7,7 @@ import { existsSync } from "node:fs";
 import { resolve } from "node:path";
 import { getRecord, listTasks, listWorkers, openClient, s3dfsHealth, scanRecordKeys, serviceOrigin } from "../src/client.ts";
 import { summarizeWorkers } from "../src/worker-health.ts";
+import { mosFetch, mosScheme } from "../src/tls-fetch.ts";
 import { memberStore } from "../src/member-store.ts";
 import { capacityText, readMemberTable, sameCapacity, type Member } from "../src/membership.ts";
 import { capacityMismatches } from "../src/task-placement.ts";
@@ -32,7 +33,7 @@ async function probe(url: string, headers?: Record<string, string>): Promise<{
 }> {
   const t0 = Date.now();
   try {
-    const res = await fetch(url, { headers, signal: AbortSignal.timeout(2500) });
+    const res = await mosFetch(env, url, { headers, signal: AbortSignal.timeout(2500) });
     const text = await res.text();
     let body: unknown = text;
     try {
@@ -132,10 +133,10 @@ async function diagFs(): Promise<string[]> {
   const port = env.S3DFS_API_PORT ?? "9000";
   const indexPort = env.S3DFS_INDEX_PORT ?? "9800";
   const [healthProbe, health, cluster, indexStats] = await Promise.all([
-    probe(`http://127.0.0.1:${port}/_s3dfs/health`),
+    probe(`${mosScheme(env)}://127.0.0.1:${port}/_s3dfs/health`),
     s3dfsHealth(env),
-    probe(`http://127.0.0.1:${port}/_s3dfs/cluster`),
-    probe(`http://${env.S3DFS_INDEX_HOST ?? "127.0.0.1"}:${indexPort}/_dleveldb/stats`),
+    probe(`${mosScheme(env)}://127.0.0.1:${port}/_s3dfs/cluster`),
+    probe(`${mosScheme(env)}://${env.S3DFS_INDEX_HOST ?? "127.0.0.1"}:${indexPort}/_dleveldb/stats`),
   ]);
   const body = asRecord(health.body ?? healthProbe.body);
   const cl = asRecord(cluster.body);
@@ -217,9 +218,9 @@ async function diagTasks(): Promise<string[]> {
   const retentionSec = Math.max(0, envNum("STARDUST_RETENTION_SEC", 7 * 24 * 3600));
   const memoryMb = Math.max(0, envNum("STARDUST_MEMORY_MB", 0));
   const [api, queue, overview] = await Promise.all([
-    probe(`http://127.0.0.1:${apiPort}/health`),
-    probe(`http://127.0.0.1:${queuePort}/`),
-    probe(`http://127.0.0.1:${apiPort}/v1/overview`, { authorization: `Bearer ${token}` }),
+    probe(`${mosScheme(env)}://127.0.0.1:${apiPort}/health`),
+    probe(`${mosScheme(env)}://127.0.0.1:${queuePort}/`),
+    probe(`${mosScheme(env)}://127.0.0.1:${apiPort}/v1/overview`, { authorization: `Bearer ${token}` }),
   ]);
   const ov = asRecord(overview.body);
   const workers = asRecord(ov.workers);

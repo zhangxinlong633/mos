@@ -24,7 +24,11 @@ trap cleanup INT TERM EXIT
 CLIENT_PORT="${CLIENT_PORT:-9780}"
 WEB_PORT="${WEB_PORT:-3000}"
 export CLIENT_PORT MOS_ROOT="$ROOT"
-export GATEWAY_ORIGIN="${GATEWAY_ORIGIN:-http://127.0.0.1:${CLIENT_PORT}}"
+SCHEME=http
+if [ "${MOS_TLS:-0}" = 1 ]; then
+  SCHEME=https
+fi
+export GATEWAY_ORIGIN="${GATEWAY_ORIGIN:-${SCHEME}://127.0.0.1:${CLIENT_PORT}}"
 
 bun "$ROOT/apps/gateway/src/main.ts" &
 GW_PID=$!
@@ -32,7 +36,9 @@ GW_PID=$!
 # 等网关起来再起 Next
 i=0
 while [ "$i" -lt 50 ]; do
-  if curl -fsS "http://127.0.0.1:${CLIENT_PORT}/api/status" >/dev/null 2>&1; then
+  if [ "$SCHEME" = https ]; then
+    bun "$ROOT/scripts/mos-tls.ts" probe "https://127.0.0.1:${CLIENT_PORT}/api/status" >/dev/null 2>&1 && break
+  elif curl -fsS "http://127.0.0.1:${CLIENT_PORT}/api/status" >/dev/null 2>&1; then
     break
   fi
   i=$((i + 1))
@@ -45,6 +51,6 @@ done
 ) &
 WEB_PID=$!
 
-echo "网关  http://127.0.0.1:${CLIENT_PORT}/"
+echo "网关  ${SCHEME}://127.0.0.1:${CLIENT_PORT}/"
 echo "控制台 http://127.0.0.1:${WEB_PORT}/console"
 wait

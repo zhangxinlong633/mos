@@ -1,5 +1,5 @@
 /**
- * 最小的 X.509 证书编码：Ed25519 密钥，集群 CA 自签根证书，CA 给节点签叶子证书。
+ * 最小的 X.509 证书编码：集群 CA 是 Ed25519 并自签根证书，节点叶子证书的公钥是 P-256。
  * 只覆盖 mTLS 需要的字段（基本约束、密钥用途、扩展用途、主体备用名），不做通用解析。
  */
 import { createHash, createPublicKey, randomBytes, sign, type KeyObject } from "node:crypto";

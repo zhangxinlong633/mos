@@ -8,6 +8,7 @@
  */
 import type { Member as TableMember } from "./membership.ts";
 import { localNodeId } from "./node-identity.ts";
+import { mosScheme } from "./tls-fetch.ts";
 
 export type Member = { id: string; host: string; zone: string };
 type Env = Record<string, string | undefined>;
@@ -48,10 +49,10 @@ export function parseSeeds(raw: string | undefined, recordPort: string): string[
 }
 
 /** 队列对端：在册和排空中、登记了队列地址的成员。待批和已退役的不持有队列。 */
-export function queuePeerList(members: TableMember[]): string {
+export function queuePeerList(members: TableMember[], scheme: "http" | "https" = "http"): string {
   return members
     .filter((m) => (m.status === "active" || m.status === "draining") && m.roles.includes("queue") && m.addresses.queue)
-    .map((m) => `${m.id}=http://${m.addresses.queue}`)
+    .map((m) => `${m.id}=${scheme}://${m.addresses.queue}`)
     .sort()
     .join(",");
 }
@@ -70,16 +71,17 @@ export function clusterLayout(
   const indexPort = port(env, "S3DFS_INDEX_PORT", "9800");
   const blockPort = port(env, "S3DFS_BLOCK_PORT", "9100");
   const queuePort = port(env, "STARDUST_QUEUE_PORT", "9750");
+  const scheme = mosScheme(env);
   const raw = env.MOS_CLUSTER?.trim();
   if (env.MOS_SEEDS?.trim()) {
     if (raw) throw new Error("MOS_CLUSTER 和 MOS_SEEDS 只能配一个：固定成员用前者，自动组网用后者。");
-    return meshLayout(env, nodeId, known, { recordPort, apiPort, indexPort, blockPort, queuePort });
+    return meshLayout(env, nodeId, known, { recordPort, apiPort, indexPort, blockPort, queuePort }, scheme);
   }
 
   if (!raw) {
     const peers = env.MOS_PEERS?.trim() ?? "";
     const replicas = peers ? "3" : "1";
-    const queueSelf = `${nodeId}=${env.MOS_QUEUE_ADVERTISE || `http://127.0.0.1:${queuePort}`}`;
+    const queueSelf = `${nodeId}=${env.MOS_QUEUE_ADVERTISE || `${scheme}://127.0.0.1:${queuePort}`}`;
     return {
       mode: "single",
       vars: {
@@ -92,7 +94,7 @@ export function clusterLayout(
         MOS_IDX_ADVERTISE: `127.0.0.1:${indexPort}`,
         MOS_IDX_PEERS: "",
         MOS_IDX_REPLICAS: "1",
-        MOS_INDEX_URLS: `http://127.0.0.1:${indexPort}`,
+        MOS_INDEX_URLS: `${scheme}://127.0.0.1:${indexPort}`,
         MOS_BLOCK_NODE_ID: "block1",
         MOS_BLOCK_ADVERTISE: `127.0.0.1:${blockPort}`,
         MOS_BLOCK_NODES: `block1=127.0.0.1:${blockPort}`,
@@ -127,15 +129,15 @@ export function clusterLayout(
       MOS_IDX_ADVERTISE: `${self.host}:${indexPort}`,
       MOS_IDX_PEERS: others.map((m) => `${m.host}:${indexPort}`).join(","),
       MOS_IDX_REPLICAS: replicas,
-      MOS_INDEX_URLS: `http://${self.host}:${indexPort}`,
+      MOS_INDEX_URLS: `${scheme}://${self.host}:${indexPort}`,
       MOS_BLOCK_NODE_ID: self.id,
       MOS_BLOCK_ADVERTISE: `${self.host}:${blockPort}`,
       MOS_BLOCK_NODES: members.map((m) => `${m.id}=${m.host}:${blockPort}@${m.zone}`).join(","),
       MOS_DATA_REPLICAS: replicas,
       MOS_STRICT_LAYOUT: "1",
       MOS_QUEUE_BIND: self.host,
-      MOS_QUEUE_PEER_LIST: members.map((m) => `${m.id}=http://${m.host}:${queuePort}`).join(","),
-      MOS_TASK_S3_BASE: env.MOS_TASK_S3_BASE?.trim() || `http://${self.host}:${apiPort}`,
+      MOS_QUEUE_PEER_LIST: members.map((m) => `${m.id}=${scheme}://${m.host}:${queuePort}`).join(","),
+      MOS_TASK_S3_BASE: env.MOS_TASK_S3_BASE?.trim() || `${scheme}://${self.host}:${apiPort}`,
     },
   };
 }
@@ -145,6 +147,7 @@ function meshLayout(
   nodeId: string,
   known: TableMember[],
   ports: { recordPort: string; apiPort: string; indexPort: string; blockPort: string; queuePort: string },
+  scheme: "http" | "https",
 ): { mode: "mesh"; vars: Record<string, string> } {
   for (const legacy of ["MOS_PEERS", "MOS_QUEUE_PEERS", "MOS_QUEUE_ADVERTISE"]) {
     if (env[legacy]?.trim()) throw new Error(`配了 MOS_SEEDS 就不要再配 ${legacy}，对端由成员表推出。`);
@@ -193,7 +196,7 @@ function meshLayout(
       MOS_IDX_ADVERTISE: index,
       MOS_IDX_PEERS: unique(others.map((m) => m.addresses.index)).filter((a) => a !== index).join(","),
       MOS_IDX_REPLICAS: "3",
-      MOS_INDEX_URLS: `http://${index}`,
+      MOS_INDEX_URLS: `${scheme}://${index}`,
       MOS_BLOCK_NODE_ID: nodeId,
       MOS_BLOCK_ADVERTISE: block,
       // 块节点表只是起点：s3dfs 每轮健康检查都从共用的索引里读回全部块节点。
@@ -202,8 +205,8 @@ function meshLayout(
       // 故障域不到 3 个时严格布局会拒绝写入；够了以后要重启这台才会打开，mos-mesh 会提示。
       MOS_STRICT_LAYOUT: zones.size >= 3 ? "1" : "0",
       MOS_QUEUE_BIND: host,
-      MOS_QUEUE_PEER_LIST: queuePeerList([self, ...others]),
-      MOS_TASK_S3_BASE: env.MOS_TASK_S3_BASE?.trim() || `http://${host}:${ports.apiPort}`,
+      MOS_QUEUE_PEER_LIST: queuePeerList([self, ...others], scheme),
+      MOS_TASK_S3_BASE: env.MOS_TASK_S3_BASE?.trim() || `${scheme}://${host}:${ports.apiPort}`,
       MOS_SEED_LIST: seeds.join(","),
     },
   };

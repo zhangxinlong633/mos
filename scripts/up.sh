@@ -16,6 +16,21 @@ set +a
 # 节点编号或资源配置非法时，在拉起任何服务前退出。
 STARDUST_WORKER_ID="$(bun "$ROOT/scripts/node-id.ts")"
 export STARDUST_WORKER_ID
+# 传输加密：各服务之间走双向 TLS，证书由集群 CA 签。拉起任何服务前先拿到本机证书：
+# 持有 CA 就自己签，否则到种子机器的领证口登记，等 approve。
+SCHEME=http
+TLS_CERT=""
+TLS_KEY=""
+TLS_CA=""
+if [ "${MOS_TLS:-0}" = 1 ]; then
+  TLS_ENV="$(bun "$ROOT/scripts/mos-tls.ts" ensure)" || exit 1
+  eval "$TLS_ENV"
+  export MOS_TLS_CERT MOS_TLS_KEY MOS_TLS_CA
+  TLS_CERT="$MOS_TLS_CERT"
+  TLS_KEY="$MOS_TLS_KEY"
+  TLS_CA="$MOS_TLS_CA"
+  SCHEME=https
+fi
 LAYOUT="$(bun "$ROOT/scripts/cluster-env.ts")"
 eval "$LAYOUT"
 MOS_WORKER_LABELS="$(WASM="${WASM:-0}" bun "$ROOT/scripts/worker-labels.ts")"
@@ -35,11 +50,20 @@ if [ -f "$ROOT/var/run/up.pid" ]; then
   rm -f "$ROOT/var/run/"*.pid
 fi
 
+# 开了 TLS 用 bun 带本机证书探活：macOS 自带的 curl（LibreSSL）验不了 Ed25519 签的证书。
+probe() {
+  if [ "$SCHEME" = https ]; then
+    bun "$ROOT/scripts/mos-tls.ts" probe "$1"
+  else
+    curl -fsS "$1"
+  fi
+}
+
 wait_http() {
   url="$1"
   i=0
   while [ "$i" -lt 60 ]; do
-    if curl -fsS "$url" >/dev/null 2>&1; then
+    if probe "$url" >/dev/null 2>&1; then
       return 0
     fi
     i=$((i + 1))
@@ -52,10 +76,14 @@ wait_http() {
 # s3dfs 的健康检查在任何一个索引成员连不上时都是 503（丢失扫描看不全）。
 # 拉起只要求本机能用：索引可读、布局满足；别的机器停着时照常拉起，把原因打出来。
 wait_s3dfs() {
-  url="http://127.0.0.1:$S3DFS_API_PORT/_s3dfs/health"
+  url="$SCHEME://127.0.0.1:$S3DFS_API_PORT/_s3dfs/health"
   i=0
   while [ "$i" -lt 60 ]; do
-    body="$(curl -sS "$url" 2>/dev/null || true)"
+    if [ "$SCHEME" = https ]; then
+      body="$(bun "$ROOT/scripts/mos-tls.ts" probe "$url" 2>/dev/null || true)"
+    else
+      body="$(curl -sS "$url" 2>/dev/null || true)"
+    fi
     verdict="$(printf '%s' "$body" | python3 -c 'import json, sys
 try:
     d = json.load(sys.stdin)
@@ -120,6 +148,7 @@ bun -e "import { writeLayoutFile } from './deps/s3dfs/packages/control/src/layou
   export DLEVELDB_REPLICAS="$MOS_REC_REPLICAS"
   export DLEVELDB_VNODES=1
   export DLEVELDB_SYNC=1
+  export DLEVELDB_TLS_CERT="$TLS_CERT" DLEVELDB_TLS_KEY="$TLS_KEY" DLEVELDB_TLS_CA="$TLS_CA"
   spawn "$ROOT" "$ROOT/var/log/record.log" bun "$ROOT/deps/dleveldb/packages/dleveldb/src/cli.ts"
 ) >"$ROOT/var/run/record.pid"
 
@@ -140,10 +169,12 @@ bun -e "import { writeLayoutFile } from './deps/s3dfs/packages/control/src/layou
   export S3DFS_BLOCK_PORT="$S3DFS_BLOCK_PORT"
   export S3DFS_BLOCK_ADVERTISE="$MOS_BLOCK_ADVERTISE"
   export S3DFS_BLOCK_NODES="$MOS_BLOCK_NODES"
+  export DLEVELDB_TLS_CERT="$TLS_CERT" DLEVELDB_TLS_KEY="$TLS_KEY" DLEVELDB_TLS_CA="$TLS_CA"
+  export S3DFS_TLS_CERT="$TLS_CERT" S3DFS_TLS_KEY="$TLS_KEY" S3DFS_TLS_CA="$TLS_CA"
   spawn "$ROOT/deps/s3dfs" "$ROOT/var/log/s3dfs.log" bun apps/api/dist/main.js
 ) >"$ROOT/var/run/s3dfs.pid"
 
-wait_http "http://$MOS_SELF_HOST:$RECORD_PORT/_dleveldb/chord/ping" || fail
+wait_http "$SCHEME://$MOS_SELF_HOST:$RECORD_PORT/_dleveldb/chord/ping" || fail
 wait_s3dfs || fail
 
 # 登记进成员表。编号被另一台未退役的机器占着时，在领取任务之前退出。
@@ -154,7 +185,7 @@ bun "$ROOT/scripts/mos-member.ts" join || {
 # 工人按成员表里的核定容量声明标签，不按本机探测值。
 MOS_WORKER_LABELS="$(WASM="${WASM:-0}" bun "$ROOT/scripts/mos-member.ts" labels)" || fail
 
-S3DFS_API_URL="http://127.0.0.1:$S3DFS_API_PORT"
+S3DFS_API_URL="$SCHEME://127.0.0.1:$S3DFS_API_PORT"
 QUEUE_PEERS="$MOS_QUEUE_PEER_LIST"
 # 组网时队列对端写在文件里，stardust 每 5 秒重读；mos-mesh 跟着成员表改写它。
 PEERS_FILE=""
@@ -187,6 +218,7 @@ fi
   export STARDUST_LABELS="${STARDUST_LABELS:+$STARDUST_LABELS,}$MOS_WORKER_LABELS"
   export STARDUST_NODE_CA="${MOS_NODE_CA:-}"
   export STARDUST_NODE_KEY_FILE="$NODE_KEY_FILE"
+  export STARDUST_TLS_CERT="$TLS_CERT" STARDUST_TLS_KEY="$TLS_KEY" STARDUST_TLS_CA="$TLS_CA"
   spawn "$ROOT/deps/stardust" "$ROOT/var/log/stardust-worker.log" bun apps/worker/src/main.ts
 ) >"$ROOT/var/run/stardust-worker.pid"
 worker_alive() {
@@ -200,7 +232,7 @@ worker_gone() {
 i=0
 while [ "$i" -lt 30 ]; do
   worker_alive || worker_gone
-  if curl -fsS "http://$MOS_QUEUE_BIND:$STARDUST_QUEUE_PORT/" >/dev/null 2>&1; then
+  if probe "$SCHEME://$MOS_QUEUE_BIND:$STARDUST_QUEUE_PORT/" >/dev/null 2>&1; then
     break
   fi
   if lsof -nP -tiTCP:"$STARDUST_QUEUE_PORT" -sTCP:LISTEN >/dev/null 2>&1; then
@@ -224,9 +256,10 @@ fi
   export STARDUST_NODE_CA="${MOS_NODE_CA:-}"
   export STARDUST_QUEUE_PEERS="$QUEUE_PEERS"
   export STARDUST_QUEUE_PEERS_FILE="$PEERS_FILE"
+  export STARDUST_TLS_CERT="$TLS_CERT" STARDUST_TLS_KEY="$TLS_KEY" STARDUST_TLS_CA="$TLS_CA"
   spawn "$ROOT/deps/stardust" "$ROOT/var/log/stardust-api.log" bun apps/api/dist/main.js
 ) >"$ROOT/var/run/stardust-api.pid"
-wait_http "http://127.0.0.1:$STARDUST_API_PORT/health" || {
+wait_http "$SCHEME://127.0.0.1:$STARDUST_API_PORT/health" || {
   echo "---- stardust api ----" >&2
   tail -n 40 "$ROOT/var/log/stardust-api.log" >&2 || true
   fail
@@ -235,4 +268,4 @@ worker_alive || worker_gone
 bun "$ROOT/scripts/mos-member.ts" credential || fail
 
 echo $$ >"$ROOT/var/run/up.pid"
-echo "up  $MOS_MODE $STARDUST_WORKER_ID@$MOS_SELF_HOST  record :$RECORD_PORT  s3dfs :$S3DFS_API_PORT  stardust :$STARDUST_API_PORT"
+echo "up  $MOS_MODE $STARDUST_WORKER_ID@$MOS_SELF_HOST  $SCHEME  record :$RECORD_PORT  s3dfs :$S3DFS_API_PORT  stardust :$STARDUST_API_PORT"

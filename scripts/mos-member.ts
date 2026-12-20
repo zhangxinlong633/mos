@@ -7,7 +7,7 @@
  *       bun scripts/mos-member.ts capacity <编号> accept|cpu=N memoryMiB=N gpu=N
  *                                                    改核定容量：接受最近一次探测值，或下调某几项
  *       bun scripts/mos-member.ts labels               按核定容量输出本机工人该声明的标签（up.sh 调用）
- *       bun scripts/mos-member.ts renew                给快过期的在册成员重签凭证
+ *       bun scripts/mos-member.ts renew                给快过期的在册成员重签凭证和 TLS 证书
  *       bun scripts/mos-member.ts ca                   生成集群 CA，打印要写进 MOS_NODE_CA 的公钥
  *       bun scripts/mos-member.ts watch [秒]            按版本号增量拉取，有变化就打印
  */
@@ -15,7 +15,10 @@ import { spawnSync } from "node:child_process";
 import { readFileSync } from "node:fs";
 import { arch, hostname, platform } from "node:os";
 import { resolve } from "node:path";
-import { getNodeCredential, openClient, putNodeCredential, revokeNode } from "../src/client.ts";
+import { getNodeCredential, getRecord, openClient, putNodeCredential, putRecord, revokeNode } from "../src/client.ts";
+import { issueMemberTls } from "../src/enroll.ts";
+import { systemNamespace } from "../src/namespace.ts";
+import { caCertificate, loadOrCreateTlsKey, memberTlsHosts, readText, spkiBase64, tlsCertKey, tlsDays, tlsEnabled, tlsFiles, tlsNeedsRenewal, TLS_CA_KEY } from "../src/node-tls.ts";
 import { clusterLayout } from "../src/cluster-config.ts";
 import { auditMemberChange, auditMemberEvent, memberStore } from "../src/member-store.ts";
 import { hostArch, hostOs } from "../src/place.ts";
@@ -58,6 +61,7 @@ const [command = "list", ...args] = process.argv.slice(2);
 const self = localNodeId(env);
 const actor = process.env.MOS_ACTOR || process.env.USER || "operator";
 const authOn = nodeAuthEnabled(env);
+const tlsOn = tlsEnabled(env);
 
 function machineId(): string {
   try {
@@ -87,7 +91,7 @@ function line(m: Member): string {
 }
 
 function print(table: MemberTable): void {
-  console.log(`成员表版本 ${table.version}，${table.members.length} 台。节点认证${authOn ? "已开启" : "未开启（凭证不校验）"}`);
+  console.log(`成员表版本 ${table.version}，${table.members.length} 台。节点认证${authOn ? "已开启" : "未开启（凭证不校验）"}，传输${tlsOn ? "加密（双向 TLS）" : "明文"}`);
   if (env.MOS_SEEDS?.trim()) console.log(meshLine());
   for (const m of table.members) console.log(line(m));
 }
@@ -119,6 +123,39 @@ async function issueFor(member: Member, force: boolean): Promise<"issued" | "fre
   return "issued";
 }
 
+/** 登记了 TLS 公钥的成员：证书缺了或快到期就签一张写进记录，领证口和 mos-mesh 从那里取。 */
+async function issueTlsFor(member: Member): Promise<boolean> {
+  if (!tlsOn || !member.tlsKey) return false;
+  const ca = requireCa();
+  const ns = systemNamespace(env);
+  if (!(await getRecord(env, ns, TLS_CA_KEY))) await putRecord(env, ns, TLS_CA_KEY, caCertificate(ca));
+  // 本机 up 时已经签过、服务正在用的证书，原样写进记录，不要另签一张把正在用的换掉。
+  if (member.id === self) {
+    const local = readText(tlsFiles(root, env).cert);
+    const hosts = memberTlsHosts(member);
+    if (local && !tlsNeedsRenewal(local, { nodeId: self, tlsKey: member.tlsKey, hosts, caPublicKey: env.MOS_NODE_CA!.trim(), now: Date.now() })) {
+      const stored = await getRecord(env, ns, tlsCertKey(self));
+      if (stored === local) return false;
+      await putRecord(env, ns, tlsCertKey(self), local);
+      await auditMemberEvent(env, { actor, node: self, action: "member.tls", id: member.id });
+      return true;
+    }
+  }
+  const issued = await issueMemberTls(
+    {
+      getText: (key) => getRecord(env, ns, key),
+      putText: (key, body) => putRecord(env, ns, key, body),
+      caPublicKey: env.MOS_NODE_CA!.trim(),
+      days: tlsDays(env),
+    },
+    ca,
+    member,
+    Date.now(),
+  );
+  if (issued) await auditMemberEvent(env, { actor, node: self, action: "member.tls", id: member.id });
+  return issued;
+}
+
 /** 组网进程写的状态：跟到了哪个版本、有没有要重启才生效的设置。 */
 function meshLine(): string {
   try {
@@ -144,6 +181,7 @@ async function join(): Promise<void> {
   const queuePort = env.STARDUST_QUEUE_PORT || "9750";
   const host = hostname();
   const publicKey = authOn ? publicKeyOf(loadOrCreateKey(nodeKeyFile(root, env))) : undefined;
+  const tlsKey = tlsOn ? spkiBase64(loadOrCreateTlsKey(tlsFiles(root, env).key)) : undefined;
   // 没开节点认证时，能走到这里说明本机拿到了集群的共用令牌（单机、MOS_CLUSTER 或 MOS_SEEDS），直接在册。
   // 开了以后只有持有 CA 的机器自己批准自己，其余待批，由运维 approve。
   const approved = !authOn || loadCa(root, env) !== null;
@@ -161,6 +199,7 @@ async function join(): Promise<void> {
       roles: ["record", "index", "block", "queue", "worker"],
       version: gitVersion(),
       publicKey,
+      tlsKey,
       platform: { os: hostOs(), arch: hostArch(), wasm: env.WASM === "1" },
       reportedCapacity: hostCapacity(process.env),
       extraLabels: (process.env.STARDUST_LABELS ?? "").split(",").map((l) => l.trim()).filter((l) => l && !l.startsWith("mos.")),
@@ -195,19 +234,25 @@ async function credential(): Promise<void> {
   }
   const result = await issueFor(me, false);
   console.log(result === "issued" ? `已给 ${self} 签发节点凭证` : `${self} 的节点凭证还有效`);
+  if (await issueTlsFor(me)) console.log(`已把 ${self} 的 TLS 证书写进记录`);
 }
 
 async function renew(): Promise<void> {
   const table = await readMemberTable(store);
   let issued = 0;
+  let tls = 0;
   for (const m of table.members) {
     if ((m.status !== "active" && m.status !== "draining") || !m.publicKey) continue;
     if ((await issueFor(m, false)) === "issued") {
       issued += 1;
       console.log(`重签 ${m.id}`);
     }
+    if (await issueTlsFor(m)) {
+      tls += 1;
+      console.log(`重签 ${m.id} 的 TLS 证书（那台机器重新 up 后换上）`);
+    }
   }
-  console.log(`重签了 ${issued} 台`);
+  console.log(`重签了 ${issued} 台的凭证${tlsOn ? `、${tls} 台的 TLS 证书` : ""}`);
 }
 
 const STATUS_COMMANDS: Record<string, MemberStatus> = {
@@ -227,6 +272,7 @@ async function setStatus(id: string | undefined, to: MemberStatus): Promise<void
   if (command === "approve" && change.member) {
     const result = await issueFor(change.member, change.changed);
     console.log(result === "issued" ? `已给 ${id} 签发节点凭证` : `${id} 的节点凭证还有效`);
+    if (await issueTlsFor(change.member)) console.log(`已给 ${id} 签 TLS 证书，那台机器在等的话会自己取走`);
   }
   if (to === "retired") {
     const at = Date.now();

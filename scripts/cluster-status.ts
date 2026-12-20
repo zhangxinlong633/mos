@@ -1,19 +1,10 @@
-// 给本机 Neo Agent 看的状态。读 config/system.env。
+// 给本机 Neo Agent 看的状态。读 config/system.env 和 system.local.env。
+import { loadSystemEnv } from "../src/namespace.ts";
+import { mosFetch, mosScheme } from "../src/tls-fetch.ts";
+
 const root = import.meta.dir + "/..";
-
-function loadEnv(text: string): Record<string, string> {
-  const out: Record<string, string> = {};
-  for (const line of text.split("\n")) {
-    const trimmed = line.trim();
-    if (!trimmed || trimmed.startsWith("#")) continue;
-    const eq = trimmed.indexOf("=");
-    if (eq <= 0) continue;
-    out[trimmed.slice(0, eq)] = trimmed.slice(eq + 1);
-  }
-  return out;
-}
-
-const env = loadEnv(await Bun.file(`${root}/config/system.env`).text());
+const env = await loadSystemEnv(root);
+const scheme = mosScheme(env);
 const recordPort = env.RECORD_PORT ?? "9820";
 const s3Port = env.S3DFS_API_PORT ?? "9000";
 const taskPort = env.STARDUST_API_PORT ?? "9740";
@@ -25,7 +16,7 @@ type Probe = { up: boolean; status: number; body: unknown };
 
 async function probe(url: string, headers?: Record<string, string>): Promise<Probe> {
   try {
-    const res = await fetch(url, { headers, signal: AbortSignal.timeout(2000) });
+    const res = await mosFetch(env, url, { headers, signal: AbortSignal.timeout(2000) });
     const text = await res.text();
     let body: unknown = text;
     try {
@@ -44,13 +35,13 @@ function field(body: unknown, key: string): unknown {
   return (body as Record<string, unknown>)[key];
 }
 
-const record = await probe(`http://127.0.0.1:${recordPort}/_dleveldb/chord/ping`);
-const disk = await probe(`http://127.0.0.1:${s3Port}/_s3dfs/health`);
-const task = await probe(`http://127.0.0.1:${taskPort}/health`);
-const overview = await probe(`http://127.0.0.1:${taskPort}/v1/overview`, {
+const record = await probe(`${scheme}://127.0.0.1:${recordPort}/_dleveldb/chord/ping`);
+const disk = await probe(`${scheme}://127.0.0.1:${s3Port}/_s3dfs/health`);
+const task = await probe(`${scheme}://127.0.0.1:${taskPort}/health`);
+const overview = await probe(`${scheme}://127.0.0.1:${taskPort}/v1/overview`, {
   authorization: `Bearer ${token}`,
 });
-const queue = await probe(`http://127.0.0.1:${queuePort}/`);
+const queue = await probe(`${scheme}://127.0.0.1:${queuePort}/`);
 
 const part = process.argv[2] ?? "all";
 

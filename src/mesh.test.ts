@@ -50,7 +50,7 @@ describe("组网探活", () => {
     const down = { ...m("down"), addresses: { record: "127.0.0.1:1" } };
     const gone = { ...m("gone"), status: "retired" as const, addresses: { record: "127.0.0.1:1" } };
     const { reachableMembers } = await import("./mesh.ts");
-    const result = await reachableMembers([up, down, gone]);
+    const result = await reachableMembers({}, [up, down, gone]);
     expect(result.live.map((x) => x.id)).toEqual(["up"]);
     expect(result.skipped).toEqual(["down"]);
     server.stop(true);

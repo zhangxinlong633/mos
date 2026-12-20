@@ -8,6 +8,7 @@ import path from "node:path";
 import os from "node:os";
 import JSON5 from "json5";
 import { deleteRecord, getRecord, putRecord, scanRecordKeys, type SystemEnv } from "../src/client.ts";
+import { mosFetch } from "../src/tls-fetch.ts";
 import { formatAuditLine, sortAuditEntries, type AuditEntry } from "../src/audit.ts";
 import { buildNodeIdentity, isStale, localNodeId, nodeIdentityKey, type NodeIdentity } from "../src/node-identity.ts";
 import {
@@ -209,7 +210,7 @@ async function runSlash(ctx: WorkbenchContext, parsed: ParsedSlash): Promise<{
   }
 
   if (parsed.name === "status") {
-    const res = await fetch(`http://127.0.0.1:${process.env.CLIENT_PORT ?? "9780"}/api/status`);
+    const res = await mosFetch(process.env, `${process.env.MOS_TLS === "1" ? "https" : "http"}://127.0.0.1:${process.env.CLIENT_PORT ?? "9780"}/api/status`);
     const data = await res.json() as Record<string, unknown>;
     const text = await describeStatus(data);
     return { ok: true, kind: "status", title: "值班", text, data };
@@ -217,7 +218,7 @@ async function runSlash(ctx: WorkbenchContext, parsed: ParsedSlash): Promise<{
 
   if (parsed.name === "tasks") {
     const want = Math.max(1, Math.min(50, Number(parsed.args[0] ?? "10") || 10));
-    const res = await fetch(`http://127.0.0.1:${process.env.CLIENT_PORT ?? "9780"}/api/tasks`);
+    const res = await mosFetch(process.env, `${process.env.MOS_TLS === "1" ? "https" : "http"}://127.0.0.1:${process.env.CLIENT_PORT ?? "9780"}/api/tasks`);
     const data = await res.json() as { jobs?: Record<string, unknown>[] };
     const jobs = (data.jobs ?? []).slice(0, want);
     const lines = jobs.map((j) => {
@@ -238,8 +239,8 @@ async function runSlash(ctx: WorkbenchContext, parsed: ParsedSlash): Promise<{
   if (parsed.name === "task") {
     const id = parsed.args[0];
     if (!id) return { ok: false, kind: "error", text: "用法：/task <任务编号>" };
-    const res = await fetch(
-      `http://127.0.0.1:${process.env.CLIENT_PORT ?? "9780"}/api/tasks/${encodeURIComponent(id)}`,
+    const res = await mosFetch(process.env, 
+      `${process.env.MOS_TLS === "1" ? "https" : "http"}://127.0.0.1:${process.env.CLIENT_PORT ?? "9780"}/api/tasks/${encodeURIComponent(id)}`,
     );
     if (!res.ok) {
       const body = await res.json().catch(() => ({})) as { error?: string };
@@ -256,7 +257,7 @@ async function runSlash(ctx: WorkbenchContext, parsed: ParsedSlash): Promise<{
   }
 
   if (parsed.name === "files") {
-    const res = await fetch(`http://127.0.0.1:${process.env.CLIENT_PORT ?? "9780"}/api/files`);
+    const res = await mosFetch(process.env, `${process.env.MOS_TLS === "1" ? "https" : "http"}://127.0.0.1:${process.env.CLIENT_PORT ?? "9780"}/api/files`);
     const data = await res.json() as { uploads?: { key?: string; bytes?: number }[] };
     const uploads = data.uploads ?? [];
     const lines = uploads.slice(0, 20).map((u) => `${u.key ?? "—"}  ${u.bytes ?? 0} B`);
@@ -333,7 +334,7 @@ async function runSlash(ctx: WorkbenchContext, parsed: ParsedSlash): Promise<{
     const program = parsed.args.find((a) => !a.startsWith("--"));
     if (!program) return { ok: false, kind: "error", text: "用法：/submit programs/echo.json [--wait]" };
     const wantWait = parsed.args.includes("--wait");
-    const res = await fetch(`http://127.0.0.1:${process.env.CLIENT_PORT ?? "9780"}/api/submit`, {
+    const res = await mosFetch(process.env, `${process.env.MOS_TLS === "1" ? "https" : "http"}://127.0.0.1:${process.env.CLIENT_PORT ?? "9780"}/api/submit`, {
       method: "POST",
       headers: { "content-type": "application/json" },
       body: JSON.stringify({ program, wait: wantWait }),

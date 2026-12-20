@@ -3,6 +3,7 @@ import { getFile, getRecord, listTasks, openClient, s3dfsHealth, serviceOrigin }
 import { cargoLine, summarizeJob, taskStateLine } from "../src/status-view.ts";
 import { isVerified } from "../src/task-record.ts";
 import type { MosTaskState } from "../src/task-state.ts";
+import { mosFetch, mosScheme } from "../src/tls-fetch.ts";
 
 const root = import.meta.dir + "/..";
 const { env, namespace } = await openClient(root);
@@ -13,7 +14,7 @@ const color = process.env.NO_COLOR
 
 async function probe(url: string, headers?: Record<string, string>): Promise<{ reach: boolean; ok: boolean }> {
   try {
-    const res = await fetch(url, { headers, signal: AbortSignal.timeout(2000) });
+    const res = await mosFetch(env, url, { headers, signal: AbortSignal.timeout(2000) });
     return { reach: true, ok: res.ok };
   } catch {
     return { reach: false, ok: false };
@@ -28,7 +29,7 @@ const record = await probe(`${serviceOrigin(env, "record")}/_dleveldb/chord/ping
 const disk = await s3dfsHealth(env);
 const task = await probe(`${serviceOrigin(env, "stardust")}/health`);
 // 队列口可能要令牌，能连上即视为工人进程在。
-const queue = await probe(`http://127.0.0.1:${env.STARDUST_QUEUE_PORT ?? "9750"}/`);
+const queue = await probe(`${mosScheme(env)}://127.0.0.1:${env.STARDUST_QUEUE_PORT ?? "9750"}/`);
 const recordOk = record.ok;
 const taskOk = task.ok;
 const queueOk = queue.reach;
@@ -42,7 +43,7 @@ type Overview = {
 let overview: Overview = {};
 if (taskOk) {
   try {
-    const res = await fetch(`${serviceOrigin(env, "stardust")}/v1/overview`, {
+    const res = await mosFetch(env, `${serviceOrigin(env, "stardust")}/v1/overview`, {
       headers: { authorization: `Bearer ${token}` },
       signal: AbortSignal.timeout(3000),
     });
@@ -74,6 +75,7 @@ const lines: string[] = [
   "",
   `${color.dim}四分部${color.reset}`,
   ...planes.map((p) => `  ${p.title}  ${paint(p.ok, "正常", "未就绪")}`),
+  `  传输  ${mosScheme(env) === "https" ? "加密（双向 TLS）" : "明文"}`,
   "",
   `${color.dim}任务运行时${color.reset}`,
   taskReady

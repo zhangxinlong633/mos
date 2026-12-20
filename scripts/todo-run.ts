@@ -2,6 +2,7 @@ import { spawnSync } from "node:child_process";
 import { writeFile } from "node:fs/promises";
 import path from "node:path";
 import { getFile, getRecord, listTasks, openClient, putFile, putRecord, submitTask } from "../src/client.ts";
+import { mosFetch, mosScheme } from "../src/tls-fetch.ts";
 
 const root = import.meta.dir + "/..";
 const { env, namespace } = await openClient(root);
@@ -46,7 +47,7 @@ check("系统对不上就说明", refused.includes("linux/amd64") && refused.inc
 const recordFile = runOperate('{"op":"file","path":"var/record"}');
 check("记录库日志不进入文件业务", recordFile.includes("留在本机"));
 
-const health = await (await fetch(`http://127.0.0.1:${env.S3DFS_API_PORT}/_s3dfs/health`)).json() as { ok?: boolean };
+const health = await (await mosFetch(env, `${mosScheme(env)}://127.0.0.1:${env.S3DFS_API_PORT}/_s3dfs/health`)).json() as { ok?: boolean };
 check("文件业务健康检查通过", health.ok === true);
 
 const view = spawnSync("bun", ["scripts/cluster-status.ts"], { cwd: root, encoding: "utf8" });
@@ -66,7 +67,7 @@ const jobId = submitted.match(/job_[a-z0-9_]+/)?.[0] ?? "";
 let done = false;
 let record = "";
 for (let i = 0; i < 20 && jobId; i += 1) {
-  const got = await (await fetch(`http://127.0.0.1:${env.STARDUST_API_PORT}/v1/jobs/${jobId}`, {
+  const got = await (await mosFetch(env, `${mosScheme(env)}://127.0.0.1:${env.STARDUST_API_PORT}/v1/jobs/${jobId}`, {
     headers: { authorization: `Bearer ${env.STARDUST_TOKEN}` },
   })).json() as { job?: { status?: string } };
   if (got.job?.status === "succeeded" || got.job?.status === "failed") {

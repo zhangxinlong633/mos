@@ -30,11 +30,18 @@ import { gatewayAllowed } from "../src/gateway-auth.ts";
 import { parseBatchJobs } from "../src/submit-batch.ts";
 import { createOperator, type OperateRequest } from "../src/operator.ts";
 import { createGatewayLimiter, gatewayCaller } from "../src/gateway-limit.ts";
+import { mosFetch, mosScheme, mosTls } from "../src/tls-fetch.ts";
 
 const root = path.resolve(process.env.MOS_ROOT ?? path.join(import.meta.dir, ".."));
 const port = Number(process.env.CLIENT_PORT ?? "9780");
 const webPort = Number(process.env.WEB_PORT ?? "3000");
 const { env, namespace } = await openClient(root);
+if (env.MOS_TLS === "1") {
+  process.env.MOS_TLS = "1";
+  process.env.MOS_TLS_CERT = env.MOS_TLS_CERT;
+  process.env.MOS_TLS_KEY = env.MOS_TLS_KEY;
+  process.env.MOS_TLS_CA = env.MOS_TLS_CA;
+}
 const neoBin = path.join(root, "deps/neoagent/neo");
 // MOS_NEO_CONFIG 可指向另一份配置（换模型、切 profile、验证），不必改带密钥的 .neo。
 const neoConfig = process.env.MOS_NEO_CONFIG?.trim()
@@ -76,7 +83,7 @@ function lanAddresses(): string[] {
 async function probe(url: string, headers?: Record<string, string>): Promise<{ reach: boolean; ok: boolean; ms: number }> {
   const t0 = Date.now();
   try {
-    const res = await fetch(url, { headers, signal: AbortSignal.timeout(2000) });
+    const res = await mosFetch(env, url, { headers, signal: AbortSignal.timeout(2000) });
     return { reach: true, ok: res.ok, ms: Date.now() - t0 };
   } catch {
     return { reach: false, ok: false, ms: Date.now() - t0 };
@@ -236,13 +243,13 @@ async function buildStatus() {
     probe(`${serviceOrigin(env, "record")}/_dleveldb/chord/ping`),
     s3dfsHealth(env),
     probe(`${taskOrigin}/health`),
-    probe(`http://127.0.0.1:${env.STARDUST_QUEUE_PORT ?? "9750"}/`),
+    probe(`${mosScheme(env)}://127.0.0.1:${env.STARDUST_QUEUE_PORT ?? "9750"}/`),
     probe(`${serviceOrigin(env, "s3dfs")}/_s3dfs/health`),
   ]);
   const taskReady = task.ok && queue.reach;
 
   const overviewP = taskReady
-    ? fetch(`${taskOrigin}/v1/overview`, {
+    ? mosFetch(env, `${taskOrigin}/v1/overview`, {
       headers: { authorization: `Bearer ${token}` },
       signal: AbortSignal.timeout(3000),
     }).then(async (res) => {
@@ -847,7 +854,7 @@ function snapBytes(n: unknown): string {
 
 async function probeJson(url: string, headers?: Record<string, string>): Promise<Record<string, unknown> | null> {
   try {
-    const res = await fetch(url, { headers, signal: AbortSignal.timeout(2000) });
+    const res = await mosFetch(env, url, { headers, signal: AbortSignal.timeout(2000) });
     if (!res.ok) return null;
     return await res.json() as Record<string, unknown>;
   } catch {
@@ -1024,9 +1031,13 @@ async function askNeo(
   }
 }
 
+const gatewayTls = mosTls(env);
+const gatewayScheme = gatewayTls ? "https" : "http";
 const server = Bun.serve({
   hostname: "0.0.0.0",
   port,
+  // 对外用本机节点证书。浏览器不带客户端证书，所以这里不要求双向校验。
+  ...(gatewayTls ? { tls: { cert: gatewayTls.cert, key: gatewayTls.key } } : {}),
   // Bun 默认 10s 就掐断请求；stardust 的列表接口在任务多时要 8s 以上，
   // 一旦叠加就会 502。放宽到 120s，真正的超时由各客户端的 AbortSignal 管。
   idleTimeout: 120,
@@ -1312,8 +1323,8 @@ const server = Bun.serve({
         const targetPort = slash < 0 ? rest : rest.slice(0, slash);
         const targetPath = slash < 0 ? "/" : rest.slice(slash);
         if (!/^\d+$/.test(targetPort)) return json({ error: "端口不合法" }, 400);
-        const target = `http://127.0.0.1:${targetPort}${targetPath}${url.search}`;
-        const upstream = await fetch(target, { signal: AbortSignal.timeout(5000) });
+        const target = `${mosScheme(env)}://127.0.0.1:${targetPort}${targetPath}${url.search}`;
+        const upstream = await mosFetch(env, target, { signal: AbortSignal.timeout(5000) });
         const headers = new Headers(upstream.headers);
         headers.set("access-control-allow-origin", "*");
         return new Response(upstream.body, { status: upstream.status, headers });
@@ -1324,7 +1335,7 @@ const server = Bun.serve({
           service: "mos-gateway",
           namespace,
           console: `http://${host}:${webPort}/console`,
-          api: `http://${host}:${port}/api/status`,
+          api: `${gatewayScheme}://${host}:${port}/api/status`,
         });
       }
       return json({ error: "没有这条路" }, 404);
@@ -1335,7 +1346,7 @@ const server = Bun.serve({
 });
 
 const lans = lanAddresses();
-console.log(`Mos API 网关 http://127.0.0.1:${server.port}/`);
+console.log(`Mos API 网关 ${gatewayScheme}://127.0.0.1:${server.port}/`);
 console.log(`控制台 http://127.0.0.1:${webPort}/console （sh scripts/mos-cockpit.sh）`);
 for (const ip of lans) {
   console.log(`局域网控制台 http://${ip}:${webPort}/console`);

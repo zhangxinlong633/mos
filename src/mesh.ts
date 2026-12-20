@@ -8,6 +8,7 @@ import { queuePeerList } from "./cluster-config.ts";
 import { memberStore } from "./member-store.ts";
 import { readMemberTable, type Member, type MemberTable } from "./membership.ts";
 import type { SystemEnv } from "./client.ts";
+import { mosFetch, mosScheme } from "./tls-fetch.ts";
 
 const SEED_TIMEOUT_MS = 3000;
 
@@ -48,12 +49,12 @@ export async function readSeedTable(
  * 只留记录节点能连上的成员。成员表里在册但已经停了的机器不写进新机器的对端：
  * s3dfs 把索引环里连不上的成员算作不健康，它重启后会自己按种子重新加入。
  */
-export async function reachableMembers(members: Member[], timeoutMs = 1500): Promise<{ live: Member[]; skipped: string[] }> {
+export async function reachableMembers(env: SystemEnv, members: Member[], timeoutMs = 1500): Promise<{ live: Member[]; skipped: string[] }> {
   const checks = await Promise.all(
     members.map(async (m) => {
       if (m.status === "retired" || !m.addresses.record) return false;
       try {
-        const res = await fetch(`http://${m.addresses.record}/_dleveldb/chord/ping`, { signal: AbortSignal.timeout(timeoutMs) });
+        const res = await mosFetch(env, `${mosScheme(env)}://${m.addresses.record}/_dleveldb/chord/ping`, { signal: AbortSignal.timeout(timeoutMs) });
         return res.ok;
       } catch {
         return false;
@@ -67,8 +68,8 @@ export async function reachableMembers(members: Member[], timeoutMs = 1500): Pro
 }
 
 /** 写到临时文件再改名，stardust 重读时不会读到半份。返回是否有变化。 */
-export function writeQueuePeers(file: string, members: MemberTable["members"]): string | null {
-  const text = queuePeerList(members);
+export function writeQueuePeers(file: string, members: MemberTable["members"], scheme: "http" | "https" = "http"): string | null {
+  const text = queuePeerList(members, scheme);
   if (!text) return null;
   let current = "";
   try {
