@@ -4,10 +4,12 @@ import {
   getFile,
   getFileBytes,
   getRecord,
+  getRecordVersioned,
   getTask,
   listWorkers,
   putFile,
   putRecord,
+  putRecordIf,
   submitTask,
   type SystemEnv,
 } from "./client.ts";
@@ -75,6 +77,28 @@ describe("记录请求", () => {
     ]);
     expect(calls.map((call) => header(call, "x-dleveldb-namespace"))).toEqual(["team-a", "team-a"]);
     expect(JSON.parse(String(calls[1].init?.body))).toEqual({ key: "a/b" });
+  });
+
+  test("条件写入带上版本或不存在条件，412 返回 false，读取带回版本号", async () => {
+    mockFetch((call) => {
+      if (call.url.includes("/kv/get")) return new Response("v", { headers: { "x-dleveldb-version": "17.42" } });
+      return new Response("{}", { status: header(call, "x-dleveldb-if-match") === "stale" ? 412 : 200 });
+    });
+    expect(await getRecordVersioned(env, "sys", "member-head")).toEqual({ body: "v", version: "17.42" });
+    expect(await putRecordIf(env, "sys", "member-head", "x", null)).toBe(true);
+    expect(header(calls[1], "x-dleveldb-if-none-match")).toBe("*");
+    expect(calls[1].url).toBe("http://record.test:9820/_dleveldb/kv/put-if");
+    expect(await putRecordIf(env, "sys", "member-head", "x", "stale")).toBe(false);
+  });
+
+  test("条件写入遇到主副本不可达时抛错，不当成冲突", async () => {
+    mockFetch(() => new Response("primary unreachable", { status: 503 }));
+    await expect(putRecordIf(env, "sys", "k", "x", "1.2")).rejects.toThrow("503");
+  });
+
+  test("记录服务不带版本号时说明要升级 dleveldb", async () => {
+    mockFetch(() => new Response("v"));
+    await expect(getRecordVersioned(env, "sys", "k")).rejects.toThrow("put-if");
   });
 
   test("写记录失败时把命名空间写进错误", async () => {

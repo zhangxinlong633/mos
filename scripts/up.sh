@@ -111,6 +111,12 @@ bun -e "import { writeLayoutFile } from './deps/s3dfs/packages/control/src/layou
 wait_http "http://$MOS_SELF_HOST:$RECORD_PORT/_dleveldb/chord/ping" || fail
 wait_http "http://127.0.0.1:$S3DFS_API_PORT/_s3dfs/health" || fail
 
+# 登记进成员表。编号被另一台未退役的机器占着时，在领取任务之前退出。
+bun "$ROOT/scripts/mos-member.ts" join || {
+  "$ROOT/scripts/down.sh" >/dev/null 2>&1 || true
+  exit 1
+}
+
 S3DFS_API_URL="http://127.0.0.1:$S3DFS_API_PORT"
 QUEUE_PEERS="$MOS_QUEUE_PEER_LIST"
 # 队列只在 worker 进程里。api 用另一个节点名，把任务推到这台 worker。

@@ -2,7 +2,7 @@ import { afterEach, describe, expect, test } from "bun:test";
 import { mkdtemp, mkdir, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
-import { loadSystemEnv, mosNamespace } from "./namespace.ts";
+import { loadSystemEnv, mosNamespace, systemNamespace } from "./namespace.ts";
 
 const roots: string[] = [];
 const original = new Map<string, string | undefined>();
@@ -39,6 +39,15 @@ describe("mosNamespace", () => {
     for (const name of ["Team", "team_a", "../team", "team/a", "a..b", "a".repeat(64)]) {
       expect(() => mosNamespace({ MOS_NAMESPACE: name })).toThrow("MOS_NAMESPACE");
     }
+  });
+});
+
+describe("systemNamespace", () => {
+  test("默认 mos-system，不能和业务命名空间相同，同样拒绝越界写法", () => {
+    expect(systemNamespace({})).toBe("mos-system");
+    expect(systemNamespace({ MOS_SYSTEM_NAMESPACE: "ops" })).toBe("ops");
+    expect(() => systemNamespace({ MOS_SYSTEM_NAMESPACE: "mos" })).toThrow("不能和 MOS_NAMESPACE 相同");
+    expect(() => systemNamespace({ MOS_SYSTEM_NAMESPACE: "../x" })).toThrow("MOS_SYSTEM_NAMESPACE");
   });
 });
 

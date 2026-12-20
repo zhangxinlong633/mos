@@ -36,11 +36,25 @@ export async function loadSystemEnv(root: string): Promise<Record<string, string
   return withClusterDefaults(env);
 }
 
+const NAMESPACE = /^[a-z0-9](?:[a-z0-9-]{0,62})$/;
+
 /** Mos 调用三套组件时带上的命名空间。组件自己不设默认值。 */
 export function mosNamespace(env: Record<string, string>): string {
   const name = (env.MOS_NAMESPACE || "mos").trim();
-  if (!/^[a-z0-9](?:[a-z0-9-]{0,62})$/.test(name)) {
+  if (!NAMESPACE.test(name)) {
     throw new Error("MOS_NAMESPACE 只允许小写字母、数字和连字符");
+  }
+  return name;
+}
+
+/** 集群级记录（成员表等）所在的命名空间，不随业务命名空间变。 */
+export function systemNamespace(env: Record<string, string>): string {
+  const name = (env.MOS_SYSTEM_NAMESPACE || "mos-system").trim();
+  if (!NAMESPACE.test(name)) {
+    throw new Error("MOS_SYSTEM_NAMESPACE 只允许小写字母、数字和连字符");
+  }
+  if (name === mosNamespace(env)) {
+    throw new Error("MOS_SYSTEM_NAMESPACE 不能和 MOS_NAMESPACE 相同。");
   }
   return name;
 }

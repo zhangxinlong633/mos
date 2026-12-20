@@ -62,6 +62,46 @@ export async function getRecord(env: SystemEnv, namespace: string, key: string):
   return await res.text();
 }
 
+export type VersionedRecord = { body: string; version: string };
+
+/** 读记录并带上版本号，给 putRecordIf 用。 */
+export async function getRecordVersioned(env: SystemEnv, namespace: string, key: string): Promise<VersionedRecord | null> {
+  const res = await fetch(`${serviceOrigin(env, "record")}/_dleveldb/kv/get?key=${encodeURIComponent(key)}`, {
+    headers: { "x-dleveldb-namespace": namespace },
+  });
+  if (res.status === 404) return null;
+  if (!res.ok) throw new Error(`记录没有读到 ${namespace}/${key}：${res.status}`);
+  const version = res.headers.get("x-dleveldb-version");
+  if (!version) throw new Error(`记录服务没有返回版本号（${namespace}/${key}），dleveldb 需要支持 put-if。`);
+  return { body: await res.text(), version };
+}
+
+/**
+ * 条件写入：expect 为 null 时要求键不存在，否则要求版本号相同。
+ * 条件不满足返回 false；主副本不可达等错误照常抛出。
+ */
+export async function putRecordIf(
+  env: SystemEnv,
+  namespace: string,
+  key: string,
+  body: string,
+  expect: string | null,
+): Promise<boolean> {
+  const res = await fetch(`${serviceOrigin(env, "record")}/_dleveldb/kv/put-if`, {
+    method: "POST",
+    headers: {
+      "x-dleveldb-namespace": namespace,
+      "x-dleveldb-key": encodeURIComponent(key),
+      "content-type": "application/octet-stream",
+      ...(expect === null ? { "x-dleveldb-if-none-match": "*" } : { "x-dleveldb-if-match": expect }),
+    },
+    body,
+  });
+  if (res.status === 412) return false;
+  if (!res.ok) throw new Error(`记录没有条件写进 ${namespace}/${key}：${res.status} ${await res.text()}`);
+  return true;
+}
+
 export async function deleteRecord(env: SystemEnv, namespace: string, key: string): Promise<boolean> {
   const res = await fetch(`${serviceOrigin(env, "record")}/_dleveldb/kv/delete`, {
     method: "POST",
