@@ -26,4 +26,5 @@ Matrix-OS，简写 Mos。它是 Decentralized Distributed Operating System，中
 | [AI 视角](ai.md) | 一次对话怎样才算和记录、文件、任务对上 |
 | [还缺什么](gaps.md) | 现在已经接上什么，哪几块还是空的 |
 | [后面要做的事](todo.md) | 三个方向里还没有做完的事 |
+| [平台短板（从近到远）](platform-gaps.md) | 作为分布式操作系统，平台本身还差什么，先做哪件，做到什么算完 |
 | [上线前](launch.md) | 任务与存储一起用，上线前 P0/P1、统一值班与多机项 |
