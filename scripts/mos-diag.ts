@@ -5,7 +5,8 @@
  */
 import { existsSync } from "node:fs";
 import { resolve } from "node:path";
-import { getRecord, listTasks, openClient, s3dfsHealth, scanRecordKeys } from "../src/client.ts";
+import { getRecord, listTasks, listWorkers, openClient, s3dfsHealth, scanRecordKeys } from "../src/client.ts";
+import { summarizeWorkers } from "../src/worker-health.ts";
 import { formatAuditLine, sortAuditEntries, type AuditEntry } from "../src/audit.ts";
 import { isStale, type NodeIdentity } from "../src/node-identity.ts";
 
@@ -240,9 +241,19 @@ async function diagTasks(): Promise<string[]> {
     listErr = err instanceof Error ? err.message : String(err);
   }
   const interesting = jobs.filter((j) => j.status === "failed" || j.status === "cancelled" || j.status === "rejected").slice(0, 5);
+  const fleet = await listWorkers(env, AbortSignal.timeout(5000)).then(summarizeWorkers).catch(() => null);
+  const fleetLines = fleet
+    ? [
+      line("工人状态", `在线 ${fleet.online}（满载 ${fleet.busy}） · 离线 ${fleet.offline} · 排空 ${fleet.draining}`),
+      ...(fleet.skewed.length
+        ? [line("时钟偏差", `${c.red}${fleet.skewed.map((w) => `${w.id} ${w.skewMs > 0 ? "快" : "慢"} ${Math.round(Math.abs(w.skewMs) / 1000)} 秒`).join(" · ")}${c.reset}（在线判断不受影响，但请对时）`)]
+        : []),
+    ]
+    : [line("工人状态", "读不到工人心跳")];
   const brief = [
     `${c.bold}分布式任务 排查${c.reset}`,
     line("摘要", `工人 ${alive}/${workers.total ?? "—"} · 并发上限 ${concurrency} · 配额 ${quota > 0 ? String(quota) : "未设限"} · 速率 ${rate > 0 ? String(rate) : "未设限"}/min`),
+    ...fleetLines,
     line("计数", `排队 ${counts.queued ?? q.depth ?? "—"} · 运行 ${counts.running ?? "—"} · 成功/失败/取消 ${counts.succeeded ?? "—"}/${counts.failed ?? "—"}/${counts.cancelled ?? "—"}`),
   ];
   if (listErr) brief.push(line("列任务", listErr));
@@ -267,6 +278,7 @@ async function diagTasks(): Promise<string[]> {
     line("队列口", queue.reach ? `可连 · ${queue.ms}ms` : `不可达 · ${queue.body}`),
     line("概览口", overview.reach ? `HTTP ${overview.status}` : "不可达"),
     line("工人在岗/登记", `${alive} / ${workers.total ?? "—"}`),
+    ...fleetLines,
     line("排队/租约中", `${counts.queued ?? q.depth ?? "—"} / ${q.leased ?? "—"}`),
     line("运行中", String(counts.running ?? "—")),
     line("成功/失败/取消", `${counts.succeeded ?? "—"} / ${counts.failed ?? "—"} / ${counts.cancelled ?? "—"}`),

@@ -122,8 +122,17 @@ QUEUE_PEERS="$LOCAL_QUEUE_PEER${MOS_QUEUE_PEERS:+,$MOS_QUEUE_PEERS}"
   export STARDUST_LABELS="${STARDUST_LABELS:+$STARDUST_LABELS,}$MOS_WORKER_LABELS"
   spawn "$ROOT/deps/stardust" "$ROOT/var/log/stardust-worker.log" bun apps/worker/src/main.ts
 ) >"$ROOT/var/run/stardust-worker.pid"
+worker_alive() {
+  kill -0 "$(cat "$ROOT/var/run/stardust-worker.pid")" 2>/dev/null
+}
+worker_gone() {
+  echo "worker 启动后退出了（工人编号被占用时也会这样，见下方日志）" >&2
+  tail -n 40 "$ROOT/var/log/stardust-worker.log" >&2 || true
+  fail
+}
 i=0
 while [ "$i" -lt 30 ]; do
+  worker_alive || worker_gone
   if curl -fsS "http://127.0.0.1:$STARDUST_QUEUE_PORT/" >/dev/null 2>&1; then
     break
   fi
@@ -153,6 +162,7 @@ wait_http "http://127.0.0.1:$STARDUST_API_PORT/health" || {
   tail -n 40 "$ROOT/var/log/stardust-api.log" >&2 || true
   fail
 }
+worker_alive || worker_gone
 
 echo $$ >"$ROOT/var/run/up.pid"
 echo "up  record :$RECORD_PORT  s3dfs :$S3DFS_API_PORT  stardust :$STARDUST_API_PORT"

@@ -37,6 +37,8 @@ export type Node = {
   wasm: boolean;
   gui?: GuiCapability;
   capacity?: Capacity;
+  /** 来自 stardust 心跳：正在跑几件，共几个槽位。 */
+  load?: { active: number; slots: number };
 };
 
 export function hostOs(platform = process.platform): string {

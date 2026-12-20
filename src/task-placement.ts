@@ -7,6 +7,9 @@ export type WorkerHeartbeat = {
   stale?: boolean;
   drain?: boolean;
   labels?: string[] | null;
+  active?: number;
+  slots?: number;
+  skewMs?: number;
 };
 
 /** 队列只精确匹配一个标签。按实际规格分组，不枚举所有资源下限。 */
@@ -53,13 +56,21 @@ export function planPlacement(program: Program, nodes: Node[], key: string) {
     ? createHash("sha256").update(key).digest().readUInt32BE(0) % workers.length
     : 0;
   const label = workers[index]?.label ?? null;
+  const same = matches.filter((_, i) => workers[i]?.label === label);
+  const busy = same.filter(isBusy).length;
   return {
     label,
     matched: workers.length,
-    claimable: workers.filter((worker) => worker.label === label).length,
+    claimable: same.length,
+    busy,
     workers,
     reason: label ? null : explain(program, nodes),
+    note: label && busy === same.length ? `同规格 ${busy} 台在线，都在满载，任务会排队等它们空下来。` : null,
   };
+}
+
+function isBusy(node: Node): boolean {
+  return !!node.load && node.load.active >= node.load.slots;
 }
 
 /** 同时给出可查询的节点元数据与所有可领取的任务标签。 */
@@ -86,7 +97,10 @@ export function nodeFromWorker(worker: WorkerHeartbeat): Node | null {
   const os = valueAfter(labels, "mos.node.os.");
   const arch = valueAfter(labels, "mos.node.arch.");
   if (!os || !arch || !/^[\w-]+$/.test(os) || !/^[\w-]+$/.test(arch)) return null;
-  const node = { id: worker.id, os, arch, wasm: labels.includes("mos.node.wasm.1") };
+  const load = Number.isSafeInteger(worker.active) && Number.isSafeInteger(worker.slots) && worker.slots! > 0
+    ? { load: { active: worker.active!, slots: worker.slots! } }
+    : {};
+  const node: Node = { id: worker.id, os, arch, wasm: labels.includes("mos.node.wasm.1"), ...load };
   const prefix = `mos.cap.native.${os}.${arch}.`;
   const specs = labels.filter((label) => label.startsWith(prefix));
   const capacity = specs.length === 1 ? parseCapacityLabel(specs[0])?.capacity : undefined;
