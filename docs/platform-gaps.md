@@ -95,7 +95,9 @@
 
 ### 0.4 提交入口的节点身份写死为 `local`
 
-**现在：** `src/operate.ts`、`src/run.ts` 和 `src/gui/submit.ts` 都把本机写成 `node/local`。多台机器都跑提交入口时，它们写的是同一个 `node/local`，互相覆盖。
+**已做（2026-12-20）：** 本机节点编号由 `localNodeId` 统一给出：`MOS_NODE_ID`，其次 `STARDUST_WORKER_ID`，都没配时用短主机名；编号不合法就报错，不回落为 `local`。`up.sh` 用同一个编号启动 stardust 工人。提交入口、GUI 提交、本机运行、Neo 工作台都写 `node/<编号>`，审计条目带上 `node`。和文档原先写的“不配置就启动失败”不同，默认取主机名，单机不用多配一项；撞编号由 0.3 拦住。
+
+**原来：** `src/operate.ts`、`src/run.ts` 和 `src/gui/submit.ts` 都把本机写成 `node/local`。多台机器都跑提交入口时，它们写的是同一个 `node/local`，互相覆盖。
 
 **为什么要紧：** 统一节点身份写明四个分部共用一份 `node/<id>`。写死的 `local` 让这份清单在多机下失真，审计里“谁提交的”也分不清。
 

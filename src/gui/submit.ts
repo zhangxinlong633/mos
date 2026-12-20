@@ -3,7 +3,7 @@ import os from "node:os";
 import path from "node:path";
 import { putRecord, type SystemEnv } from "../client.ts";
 import { businessIdempotencyKey } from "../idempotency.ts";
-import { buildNodeIdentity, nodeIdentityKey } from "../node-identity.ts";
+import { buildNodeIdentity, localNodeId, nodeIdentityKey } from "../node-identity.ts";
 import { guiTransportOf, hostArch, hostOs, type Program } from "../place.ts";
 import { buildTaskRecord, type FileRef, type TaskRecord } from "../task-record.ts";
 import { detectGuiCapability } from "./capability.ts";
@@ -70,7 +70,7 @@ export async function submitGuiLocal(input: {
       id: failedId,
       program: input.program.name,
       namespace: input.namespace,
-      node: "local",
+      node: localNodeId(input.env),
       inputs,
       files,
       outputs: {
@@ -104,7 +104,7 @@ export async function submitGuiLocal(input: {
     id: jobId,
     program: input.program.name,
     namespace: input.namespace,
-    node: "local",
+    node: localNodeId(input.env),
     inputs,
     files,
     outputs: {
@@ -129,9 +129,9 @@ export async function submitGuiLocal(input: {
   await putRecord(
     input.env,
     input.namespace,
-    nodeIdentityKey("local"),
+    nodeIdentityKey(localNodeId(input.env)),
     JSON.stringify(buildNodeIdentity({
-      nodeId: "local",
+      nodeId: localNodeId(input.env),
       os: hostOs(),
       arch: hostArch(),
       hostname: os.hostname(),

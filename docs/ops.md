@@ -44,7 +44,8 @@ Matrix-OS，简写 Mos。它是 Decentralized Distributed Operating System。运
 - `MOS_PEERS`：对端记录地址，供分布式 KVDB 互认。
 - `STARDUST_QUEUE_HOST`：本机队列监听的内网地址；单机保持 `127.0.0.1`。
 - `MOS_QUEUE_ADVERTISE`：其他工人访问本机队列的可达地址。
-- `MOS_QUEUE_PEERS`：其他工人的 `id=url`，与它们各自的 `STARDUST_WORKER_ID` 一致。
+- `MOS_QUEUE_PEERS`：其他工人的 `id=url`，与它们各自的节点编号一致。
+- `MOS_NODE_ID`：本机节点编号，也是 stardust 工人编号。默认短主机名，`bun scripts/node-id.ts` 可看。多机时每台必须不同，撞编号的工人拒绝启动。
 - 两端要使用同一份 s3dfs 任务桶和相同的 `STARDUST_TOKEN`。工人启动时自动写能力和租约；`MOS_NODES` 只供不支持新版心跳的旧环境兜底。
 
 真正执行仍在领取到任务的宿主上。跨机队列配置和故障接管尚未由仓库自动完成，见 [还缺什么](gaps.md)。

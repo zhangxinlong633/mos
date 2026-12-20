@@ -37,7 +37,7 @@ Matrix-OS，简写 Mos。它是 Decentralized Distributed Operating System。合
 
 ### 工人容量与只读预检
 
-`scripts/up.sh` 启动工人时自动探测逻辑 CPU 和总内存。可在各机启动环境或 `config/system.env` 设置 `MOS_CPU`、`MOS_MEMORY_MIB` 下调上报值。`MOS_GPU` 由管理员按实际可供使用的设备数填写，默认 0，不探测驱动。改完重启该工人。多机要使用不同的 `STARDUST_WORKER_ID`，并接入同一任务队列和共享存储。手动启动工人时，把 `bun scripts/worker-labels.ts` 的输出加入 `STARDUST_LABELS`，不要手填 `mos.cap.*`。
+`scripts/up.sh` 启动工人时自动探测逻辑 CPU 和总内存。可在各机启动环境或 `config/system.env` 设置 `MOS_CPU`、`MOS_MEMORY_MIB` 下调上报值。`MOS_GPU` 由管理员按实际可供使用的设备数填写，默认 0，不探测驱动。改完重启该工人。多机要使用不同的节点编号（`MOS_NODE_ID`，默认短主机名，也是 stardust 工人编号），并接入同一任务队列和共享存储。手动启动工人时，把 `bun scripts/worker-labels.ts` 的输出加入 `STARDUST_LABELS`，不要手填 `mos.cap.*`。
 
 用 [resource-check.json](../programs/resource-check.json) 查看有多少 Linux 工人声明了至少 8 个逻辑 CPU、32 GiB 内存和 1 个 GPU：
 

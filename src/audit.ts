@@ -12,6 +12,8 @@ export type AuditEntry = {
   target: string;
   ok: boolean;
   namespace: string;
+  /** 动作发生在哪个节点。 */
+  node?: string;
   at: number;
   detail?: Record<string, unknown>;
   error?: string;
@@ -24,6 +26,7 @@ export type AuditEntryInput = {
   target: string;
   ok: boolean;
   namespace: string;
+  node?: string;
   now?: number;
   seq?: number;
   detail?: Record<string, unknown>;
@@ -47,6 +50,7 @@ export function buildAuditEntry(input: AuditEntryInput): AuditEntry {
     namespace: input.namespace,
     at: now,
   };
+  if (input.node) entry.node = input.node;
   if (input.detail) entry.detail = input.detail;
   if (input.error) entry.error = input.error;
   return entry;
@@ -67,5 +71,6 @@ function stamp(at: number): string {
 
 export function formatAuditLine(entry: AuditEntry): string {
   const verdict = entry.ok ? "成功" : `失败（${entry.error ?? "原因未记"}）`;
-  return `${stamp(entry.at)}  ${entry.actor}  ${entry.action}  ${entry.target}  ${verdict}`;
+  const actor = entry.node ? `${entry.actor}@${entry.node}` : entry.actor;
+  return `${stamp(entry.at)}  ${actor}  ${entry.action}  ${entry.target}  ${verdict}`;
 }

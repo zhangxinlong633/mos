@@ -6,6 +6,7 @@
  * 不含心跳时间，便于判断「重启后还是不是同一台」。
  */
 import { createHash } from "node:crypto";
+import { hostname } from "node:os";
 import type { GuiCapability } from "./place.ts";
 
 export type NodeCapabilities = {
@@ -80,6 +81,21 @@ export function buildNodeIdentity(input: NodeIdentityInput): NodeIdentity {
 }
 
 /** 记录键：命名空间里的 node/<id>。 */
+const NODE_ID = /^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/;
+
+/**
+ * 本机节点编号，和 stardust 工人编号一致。没配置时用短主机名；
+ * 多机时每台必须不同，撞编号由 stardust 拒绝启动。
+ */
+export function localNodeId(env: Record<string, string | undefined>, host = hostname()): string {
+  const configured = env.MOS_NODE_ID?.trim() || env.STARDUST_WORKER_ID?.trim();
+  const id = configured || (host.split(".")[0] ?? "").replace(/[^A-Za-z0-9._-]+/g, "-").replace(/^[^A-Za-z0-9]+|-+$/g, "").slice(0, 64);
+  if (!NODE_ID.test(id)) {
+    throw new Error(`节点编号 ${JSON.stringify(id)} 不合法。请在 MOS_NODE_ID 里写字母、数字、点、下划线或短横线，最长 64 个字符。`);
+  }
+  return id;
+}
+
 export function nodeIdentityKey(nodeId: string): string {
   return `node/${nodeId}`;
 }

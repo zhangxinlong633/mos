@@ -9,7 +9,9 @@ set -a
 . "$ROOT/config/system.env"
 set +a
 
-# 资源配置非法时，在拉起任何服务前退出。
+# 节点编号或资源配置非法时，在拉起任何服务前退出。
+STARDUST_WORKER_ID="$(bun "$ROOT/scripts/node-id.ts")"
+export STARDUST_WORKER_ID
 MOS_WORKER_LABELS="$(WASM="${WASM:-0}" bun "$ROOT/scripts/worker-labels.ts")"
 
 mkdir -p "$ROOT/var/log" "$ROOT/$RECORD_DIR" "$ROOT/$S3DFS_INDEX_DIR" "$ROOT/$S3DFS_BLOCK_DIR" "$ROOT/var/run"

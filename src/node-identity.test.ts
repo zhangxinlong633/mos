@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import { buildNodeIdentity, fingerprintOf, nodeIdentityKey } from "./node-identity.ts";
+import { buildNodeIdentity, fingerprintOf, localNodeId, nodeIdentityKey } from "./node-identity.ts";
 
 describe("节点身份", () => {
   test("包含系统、CPU、能力与心跳", () => {
@@ -63,5 +63,18 @@ describe("节点身份", () => {
       capabilities: { wasm: false, gui: [] as string[] },
     };
     expect(fingerprintOf(base)).toBe(fingerprintOf({ ...base }));
+  });
+});
+
+describe("本机节点编号", () => {
+  test("优先 MOS_NODE_ID，其次 STARDUST_WORKER_ID，最后用短主机名", () => {
+    expect(localNodeId({ MOS_NODE_ID: "gpu-07", STARDUST_WORKER_ID: "w" }, "h.lan")).toBe("gpu-07");
+    expect(localNodeId({ STARDUST_WORKER_ID: "w-3" }, "h.lan")).toBe("w-3");
+    expect(localNodeId({}, "Bruce's MBP.local")).toBe("Bruce-s-MBP");
+  });
+
+  test("编号不合法时报错，不回落为 local", () => {
+    expect(() => localNodeId({ MOS_NODE_ID: "a/b" }, "h")).toThrow(/MOS_NODE_ID/);
+    expect(() => localNodeId({}, "...")).toThrow(/MOS_NODE_ID/);
   });
 });

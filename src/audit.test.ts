@@ -68,4 +68,18 @@ describe("审计记录", () => {
     expect(line).toContain("files/a.txt");
     expect(line).toContain("成功");
   });
+
+  test("记下动作发生在哪个节点", () => {
+    const entry = buildAuditEntry({
+      actor: "neo",
+      action: "task.submit",
+      target: "task/1",
+      ok: true,
+      namespace: "mos",
+      node: "gpu-07",
+      now: 1_700_000_000_000,
+    });
+    expect(entry.node).toBe("gpu-07");
+    expect(formatAuditLine(entry)).toContain("@gpu-07");
+  });
 });

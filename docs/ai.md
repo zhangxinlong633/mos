@@ -14,7 +14,7 @@ Matrix-OS，简写 Mos。它是 Decentralized Distributed Operating System。对
 
 - Neo Agent 能查看四项业务是否在岗，也能启动这一节点。回答里写的是业务能不能用，以及命名空间。
 - 提交、列出、取消走分布式任务处理，并带上命名空间 `mos`。
-- 提交时把 `node/local` 和 `task/<id>` 写进分布式 KVDB 的 `mos`。
+- 提交时把 `node/<本机节点编号>` 和 `task/<id>` 写进分布式 KVDB 的 `mos`。
 - 已经写完的整份文件可以用 `file` 交进分布式 S3DFS 的 `mos`。
 - 系统或 CPU 对不上时，说明缺哪一种机器，不改派。
 

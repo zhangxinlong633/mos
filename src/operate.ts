@@ -22,7 +22,7 @@ import { detectGuiCapability } from "./gui/capability.ts";
 import { submitGuiLocal } from "./gui/submit.ts";
 import { businessIdempotencyKey } from "./idempotency.ts";
 import { s3Credentials } from "./s3-sign.ts";
-import { buildNodeIdentity, nodeIdentityKey } from "./node-identity.ts";
+import { buildNodeIdentity, localNodeId, nodeIdentityKey } from "./node-identity.ts";
 import {
   fits,
   hostArch,
@@ -78,6 +78,7 @@ type Request = {
 
 const raw = ((await readStdin()).trim() || process.env.NEO_TOOL_ARGS || "").trim();
 const req = (raw ? JSON.parse(raw) : {}) as Request;
+const nodeId = localNodeId(env);
 
 async function knownNodes(
   program: Program,
@@ -101,7 +102,7 @@ async function knownNodes(
     // 只有普通任务允许回退到旧部署配置。
   }
   const local: Node = {
-    id: "local",
+    id: nodeId,
     os: hostOs(),
     arch: hostArch(),
     wasm: env.WASM === "1",
@@ -140,6 +141,7 @@ async function writeAudit(input: {
   auditSeq += 1;
   const entry = buildAuditEntry({
     actor: process.env.MOS_ACTOR || "neo",
+    node: nodeId,
     action: input.action,
     target: input.target,
     ok: input.ok,
@@ -159,13 +161,13 @@ async function writeAudit(input: {
 async function publishLocalIdentity(): Promise<void> {
   const gui = detectGuiCapability();
   const identity = buildNodeIdentity({
-    nodeId: "local",
+    nodeId,
     os: hostOs(),
     arch: hostArch(),
     hostname: os.hostname(),
     capabilities: { wasm: env.WASM === "1", gui },
   });
-  await putRecord(env, namespace, nodeIdentityKey("local"), JSON.stringify(identity));
+  await putRecord(env, namespace, nodeIdentityKey(nodeId), JSON.stringify(identity));
 }
 
 async function readTaskRecord(id: string): Promise<TaskRecord | null> {

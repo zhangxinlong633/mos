@@ -9,7 +9,7 @@ import os from "node:os";
 import JSON5 from "json5";
 import { deleteRecord, getRecord, putRecord, scanRecordKeys, type SystemEnv } from "../src/client.ts";
 import { formatAuditLine, sortAuditEntries, type AuditEntry } from "../src/audit.ts";
-import { buildNodeIdentity, isStale, type NodeIdentity } from "../src/node-identity.ts";
+import { buildNodeIdentity, isStale, localNodeId, nodeIdentityKey, type NodeIdentity } from "../src/node-identity.ts";
 import {
   applyEdits,
   buildCodeMessages,
@@ -118,10 +118,11 @@ async function loadSessionConfig(ctx: WorkbenchContext): Promise<ModelConfig> {
 /** 刷新本机心跳：值班看节点身份时不该显示自己失联。 */
 async function touchLocalIdentity(ctx: WorkbenchContext): Promise<void> {
   try {
-    const existing = await getRecord(ctx.env, ctx.namespace, "node/local").catch(() => null);
+    const nodeId = localNodeId(ctx.env);
+    const existing = await getRecord(ctx.env, ctx.namespace, nodeIdentityKey(nodeId)).catch(() => null);
     const prev = existing ? JSON.parse(existing) as NodeIdentity : null;
     const identity = buildNodeIdentity({
-      nodeId: "local",
+      nodeId,
       os: process.platform === "darwin" ? "darwin" : process.platform === "win32" ? "windows" : process.platform,
       arch: hostArch(),
       hostname: os.hostname(),
@@ -130,7 +131,7 @@ async function touchLocalIdentity(ctx: WorkbenchContext): Promise<void> {
         gui: prev?.capabilities?.gui ?? [],
       },
     });
-    await putRecord(ctx.env, ctx.namespace, "node/local", JSON.stringify(identity));
+    await putRecord(ctx.env, ctx.namespace, nodeIdentityKey(nodeId), JSON.stringify(identity));
   } catch {
     // 心跳写不进不影响查询
   }
