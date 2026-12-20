@@ -88,6 +88,7 @@ function line(m: Member): string {
 
 function print(table: MemberTable): void {
   console.log(`成员表版本 ${table.version}，${table.members.length} 台。节点认证${authOn ? "已开启" : "未开启（凭证不校验）"}`);
+  if (env.MOS_SEEDS?.trim()) console.log(meshLine());
   for (const m of table.members) console.log(line(m));
 }
 
@@ -118,12 +119,32 @@ async function issueFor(member: Member, force: boolean): Promise<"issued" | "fre
   return "issued";
 }
 
+/** 组网进程写的状态：跟到了哪个版本、有没有要重启才生效的设置。 */
+function meshLine(): string {
+  try {
+    const st = JSON.parse(readFileSync(resolve(root, "var/run/mesh.json"), "utf8")) as {
+      version: number | null;
+      restart: string[];
+      error: string | null;
+      at: number;
+    };
+    const age = Math.round((Date.now() - st.at) / 1000);
+    if (age > 30) return `组网：mos-mesh ${age} 秒没更新状态，可能没在跑（见 var/log/mesh.log）`;
+    const parts = [`组网：本机跟到版本 ${st.version ?? "无"}`];
+    if (st.error) parts.push(`成员表读不到：${st.error}`);
+    for (const reason of st.restart) parts.push(`需要重启：${reason}`);
+    return parts.join("；");
+  } catch {
+    return "组网：本机没有 mos-mesh 状态（没在跑，或还没 up）";
+  }
+}
+
 async function join(): Promise<void> {
   const { vars } = clusterLayout(env, self);
   const queuePort = env.STARDUST_QUEUE_PORT || "9750";
   const host = hostname();
   const publicKey = authOn ? publicKeyOf(loadOrCreateKey(nodeKeyFile(root, env))) : undefined;
-  // 没开节点认证时，能走到这里说明本机写在配置里（单机，或在 MOS_CLUSTER 里），直接在册。
+  // 没开节点认证时，能走到这里说明本机拿到了集群的共用令牌（单机、MOS_CLUSTER 或 MOS_SEEDS），直接在册。
   // 开了以后只有持有 CA 的机器自己批准自己，其余待批，由运维 approve。
   const approved = !authOn || loadCa(root, env) !== null;
   const change = await changeMember(store, self, (cur) =>
@@ -143,6 +164,7 @@ async function join(): Promise<void> {
       platform: { os: hostOs(), arch: hostArch(), wasm: env.WASM === "1" },
       reportedCapacity: hostCapacity(process.env),
       extraLabels: (process.env.STARDUST_LABELS ?? "").split(",").map((l) => l.trim()).filter((l) => l && !l.startsWith("mos.")),
+      ...(vars.MOS_ZONE ? { zone: vars.MOS_ZONE } : {}),
       approved,
       now: Date.now(),
     }),

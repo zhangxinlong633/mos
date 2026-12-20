@@ -9,10 +9,13 @@ if [ -f "$ROOT/config/system.local.env" ]; then
 fi
 set +a
 
-for name in stardust-worker stardust-api s3dfs record; do
+stopped=""
+for name in mesh stardust-worker stardust-api s3dfs record; do
   pidfile="$ROOT/var/run/$name.pid"
   if [ -f "$pidfile" ]; then
-    kill "$(cat "$pidfile")" 2>/dev/null || true
+    pid="$(cat "$pidfile")"
+    kill "$pid" 2>/dev/null || true
+    stopped="$stopped $pid"
     rm -f "$pidfile"
   fi
 done
@@ -36,5 +39,20 @@ while [ "$i" -lt 20 ]; do
   [ "$busy" -eq 0 ] && break
   i=$((i + 1))
   sleep 0.5
+done
+# 端口放开了进程不一定退出：卡在退出流程里的 s3dfs 还占着 LevelDB 的锁，紧接着 up 会打不开库。
+i=0
+while [ "$i" -lt 20 ]; do
+  alive=""
+  for pid in $stopped; do
+    if kill -0 "$pid" 2>/dev/null; then alive="$alive $pid"; fi
+  done
+  [ -z "$alive" ] && break
+  i=$((i + 1))
+  sleep 0.5
+done
+for pid in $alive; do
+  echo "进程 $pid 10 秒没有退出，强制结束" >&2
+  kill -9 "$pid" 2>/dev/null || true
 done
 echo "down"

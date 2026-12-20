@@ -50,6 +50,7 @@ Matrix-OS，简写 Mos。它是 Decentralized Distributed Operating System。运
 - `MOS_NODE_ID`：本机节点编号，也是 stardust 工人编号。默认短主机名，`bun scripts/node-id.ts` 可看。多机时每台必须不同，撞编号的工人拒绝启动。
 - 成员表：`up.sh` 拉起时把本机登记进系统命名空间（`MOS_SYSTEM_NAMESPACE`，默认 `mos-system`）。`bun scripts/mos-member.ts list` 看全部机器和版本号，`drain`、`activate`、`retire <编号>` 改状态，`watch` 跟着看变化。编号被另一台未退役的机器登记过时 `up.sh` 退出；那台机器确实不用了，先 `retire` 它的编号。
 - 节点认证：在一台机器上执行 `bun scripts/mos-member.ts ca`，生成集群 CA 私钥（`var/ca/node-ca.key`，只放在这一台，备份好），把打印出来的 `MOS_NODE_CA=…` 写进每台机器的 `config/system.local.env`，重新 `up`。持有 CA 的机器自己批准自己；别的机器 `up` 后是待批，工人不领取，在持有 CA 的机器上执行 `mos-member approve <编号>` 后 5 秒内开始领取。`retire` 会同时吊销凭证。凭证默认 30 天（`MOS_NODE_CRED_DAYS`），要定时执行 `mos-member renew`。
+- 自动组网：每台的 `config/system.local.env` 写 `MOS_SEEDS=种子1,种子2`（记录地址，端口默认本机 `RECORD_PORT`；建议至少两台）、`MOS_ADVERTISE_HOST=本机内网地址`，可选 `MOS_ZONE=机架名`，再 `up`。第一台把自己写进种子。`up` 会打印成员表从哪台读来；`mos-member list` 显示本机 `mos-mesh` 跟到的版本，以及要重启才生效的设置（比如故障域够 3 个后打开 s3dfs 严格布局）。`mos-mesh` 的日志在 `var/log/mesh.log`。不要和 `MOS_CLUSTER` 同时配。
 - 核定容量：`mos-member list` 每台显示“核定 …”，探测值不同时括号里写“探测 …”，`mos-diag tasks` 标“容量不符”。派发只按核定值算。确实加了卡或换了机器，执行 `mos-member capacity <编号> accept`，那台重新 `up`；要少给某台派活，`mos-member capacity <编号> gpu=0`（只能下调）。开启认证时这两步会重签凭证。
 - 两端要使用同一份 s3dfs 任务桶和相同的 `STARDUST_TOKEN`。工人启动时自动写能力和租约；`MOS_NODES` 只供不支持新版心跳的旧环境兜底。
 

@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import { clusterLayout, parseCluster, withClusterDefaults } from "./cluster-config.ts";
+import { clusterLayout, parseCluster, parseSeeds, queuePeerList, withClusterDefaults } from "./cluster-config.ts";
 
 const ports = {
   RECORD_PORT: "9820",
@@ -120,5 +120,63 @@ describe("客户端默认值", () => {
 
   test("单机时不加任何默认值", () => {
     expect(withClusterDefaults({ ...ports })).toEqual({ ...ports });
+  });
+});
+
+describe("自动组网", () => {
+  const member = (id: string, host: string, status: "active" | "pending" | "retired" | "draining" = "active", zone?: string) => ({
+    id,
+    hostFingerprint: id,
+    hostname: id,
+    addresses: { record: `${host}:9820`, index: `${host}:9800`, block: `${host}:9100`, queue: `${host}:9750` },
+    roles: ["block", "index", "queue", "record", "worker"] as ("block" | "index" | "queue" | "record" | "worker")[],
+    version: "v",
+    joinedAt: 0,
+    status,
+    updatedAt: 0,
+    rev: 1,
+    ...(zone ? { zone } : {}),
+  });
+  const base = { ...ports, ...keys, MOS_SEEDS: "10.0.0.1", MOS_ADVERTISE_HOST: "10.0.0.9" };
+
+  test("种子写 主机[:端口]，端口默认本机记录端口", () => {
+    expect(parseSeeds("10.0.0.1, 10.0.0.2:19820,10.0.0.1", "9820")).toEqual(["10.0.0.1:9820", "10.0.0.2:19820"]);
+    expect(() => parseSeeds("http://10.0.0.1", "9820")).toThrow(/主机:端口/);
+  });
+
+  test("对端从成员表推出：退役的不算，待批的进存储环但不持有队列", () => {
+    const known = [member("a", "10.0.0.1"), member("b", "10.0.0.2", "pending"), member("c", "10.0.0.3", "retired")];
+    const { mode, vars } = clusterLayout(base, "n9", known);
+    expect(mode).toBe("mesh");
+    expect(vars.MOS_REC_PEERS).toBe("10.0.0.1:9820,10.0.0.2:9820");
+    expect(vars.MOS_IDX_PEERS).toBe("10.0.0.1:9800,10.0.0.2:9800");
+    expect(vars.MOS_BLOCK_NODES).toBe("n9=10.0.0.9:9100@n9,a=10.0.0.1:9100@a,b=10.0.0.2:9100@b");
+    expect(vars.MOS_QUEUE_PEER_LIST).toBe("a=http://10.0.0.1:9750,n9=http://10.0.0.9:9750");
+    expect(vars.MOS_STRICT_LAYOUT).toBe("1");
+    expect(vars.MOS_REC_REPLICAS).toBe("3");
+  });
+
+  test("第一台只有自己：没有对端，故障域不够时不开严格布局", () => {
+    const { vars } = clusterLayout({ ...base, MOS_SEEDS: "10.0.0.9" }, "n9", []);
+    expect(vars.MOS_REC_PEERS).toBe("");
+    expect(vars.MOS_STRICT_LAYOUT).toBe("0");
+    expect(vars.MOS_QUEUE_PEER_LIST).toBe("n9=http://10.0.0.9:9750");
+  });
+
+  test("要有广播地址，不要回环，不和 MOS_CLUSTER 同时配", () => {
+    expect(() => clusterLayout({ ...ports, ...keys, MOS_SEEDS: "10.0.0.1" }, "n9")).toThrow(/MOS_ADVERTISE_HOST/);
+    expect(() => clusterLayout({ ...base, MOS_ADVERTISE_HOST: "127.0.0.1" }, "n9")).toThrow(/回环/);
+    expect(clusterLayout({ ...base, MOS_ADVERTISE_HOST: "127.0.0.1", MOS_ALLOW_LOOPBACK: "1" }, "n9").mode).toBe("mesh");
+    expect(() => clusterLayout({ ...base, MOS_CLUSTER: three }, "a")).toThrow(/只能配一个/);
+  });
+
+  test("客户端在组网模式下连本机广播地址", () => {
+    expect(withClusterDefaults({ ...base, MOS_NODE_ID: "n9" }).RECORD_HOST).toBe("10.0.0.9");
+  });
+
+  test("队列对端只要在册和排空中的", () => {
+    expect(queuePeerList([member("b", "h2", "draining"), member("a", "h1"), member("c", "h3", "pending")])).toBe(
+      "a=http://h1:9750,b=http://h2:9750",
+    );
   });
 });

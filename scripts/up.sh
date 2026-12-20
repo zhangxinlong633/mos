@@ -49,6 +49,37 @@ wait_http() {
   return 1
 }
 
+# s3dfs 的健康检查在任何一个索引成员连不上时都是 503（丢失扫描看不全）。
+# 拉起只要求本机能用：索引可读、布局满足；别的机器停着时照常拉起，把原因打出来。
+wait_s3dfs() {
+  url="http://127.0.0.1:$S3DFS_API_PORT/_s3dfs/health"
+  i=0
+  while [ "$i" -lt 60 ]; do
+    body="$(curl -sS "$url" 2>/dev/null || true)"
+    verdict="$(printf '%s' "$body" | python3 -c 'import json, sys
+try:
+    d = json.load(sys.stdin)
+except Exception:
+    sys.exit(0)
+if d.get("ok"):
+    print("ok")
+elif d.get("indexOk") and (d.get("layout") or {}).get("ok", True) and not d.get("lost"):
+    print("degraded " + "; ".join(d.get("reasons") or []))
+' 2>/dev/null || true)"
+    case "$verdict" in
+      ok) return 0 ;;
+      degraded*)
+        echo "s3dfs 可用，但集群不完整：${verdict#degraded }" >&2
+        return 0
+        ;;
+    esac
+    i=$((i + 1))
+    sleep 1
+  done
+  echo "等不到 $url" >&2
+  return 1
+}
+
 # 脱离当前终端的进程组，避免启动命令结束后服务被一起关掉。
 spawn() {
   dir="$1"
@@ -72,7 +103,11 @@ fail() {
 }
 
 # 对端、广播地址、块节点和副本数由 scripts/cluster-env.ts 推出：
-# 没有 MOS_CLUSTER 时是单机（兼容旧的 MOS_PEERS），有时按成员表拉起本机这一份。
+# 没有 MOS_CLUSTER 和 MOS_SEEDS 时是单机（兼容旧的 MOS_PEERS）；MOS_CLUSTER 按固定成员拉起本机这一份；
+# MOS_SEEDS 从种子上的成员表推出对端，之后由 mos-mesh 跟着成员表改队列对端。
+if [ "$MOS_MODE" = mesh ]; then
+  echo "组网：成员表来自 $MOS_MESH_SOURCE，记录对端 ${MOS_REC_PEERS:-无}"
+fi
 bun -e "import { writeLayoutFile } from './deps/s3dfs/packages/control/src/layout.ts'; writeLayoutFile(process.argv[1]); writeLayoutFile(process.argv[2]);" \
   "$ROOT/$S3DFS_INDEX_DIR" "$ROOT/$S3DFS_BLOCK_DIR"
 
@@ -109,7 +144,7 @@ bun -e "import { writeLayoutFile } from './deps/s3dfs/packages/control/src/layou
 ) >"$ROOT/var/run/s3dfs.pid"
 
 wait_http "http://$MOS_SELF_HOST:$RECORD_PORT/_dleveldb/chord/ping" || fail
-wait_http "http://127.0.0.1:$S3DFS_API_PORT/_s3dfs/health" || fail
+wait_s3dfs || fail
 
 # 登记进成员表。编号被另一台未退役的机器占着时，在领取任务之前退出。
 bun "$ROOT/scripts/mos-member.ts" join || {
@@ -121,6 +156,17 @@ MOS_WORKER_LABELS="$(WASM="${WASM:-0}" bun "$ROOT/scripts/mos-member.ts" labels)
 
 S3DFS_API_URL="http://127.0.0.1:$S3DFS_API_PORT"
 QUEUE_PEERS="$MOS_QUEUE_PEER_LIST"
+# 组网时队列对端写在文件里，stardust 每 5 秒重读；mos-mesh 跟着成员表改写它。
+PEERS_FILE=""
+if [ "$MOS_MODE" = mesh ]; then
+  PEERS_FILE="$ROOT/var/run/queue-peers"
+  printf '%s\n' "$QUEUE_PEERS" >"$PEERS_FILE"
+  (
+    export STARDUST_QUEUE_PEERS_FILE="$PEERS_FILE"
+    export MOS_STRICT_LAYOUT="$MOS_STRICT_LAYOUT"
+    spawn "$ROOT" "$ROOT/var/log/mesh.log" bun "$ROOT/scripts/mos-mesh.ts"
+  ) >"$ROOT/var/run/mesh.pid"
+fi
 # 配了 MOS_NODE_CA 就开启节点认证：工人领取和心跳都要带凭证，密钥在 join 时生成。
 NODE_KEY_FILE=""
 if [ -n "${MOS_NODE_CA:-}" ]; then
@@ -134,6 +180,7 @@ fi
   export STARDUST_NODE_ID="$STARDUST_WORKER_ID"
   export STARDUST_WORKER_ID="$STARDUST_WORKER_ID"
   export STARDUST_QUEUE_PEERS="$QUEUE_PEERS"
+  export STARDUST_QUEUE_PEERS_FILE="$PEERS_FILE"
   export STARDUST_QUEUE_LISTEN=1
   export STARDUST_QUEUE_HOST="$MOS_QUEUE_BIND"
   export STARDUST_QUEUE_PORT="$STARDUST_QUEUE_PORT"
@@ -176,6 +223,7 @@ fi
   export STARDUST_NODE_ID=dos-api
   export STARDUST_NODE_CA="${MOS_NODE_CA:-}"
   export STARDUST_QUEUE_PEERS="$QUEUE_PEERS"
+  export STARDUST_QUEUE_PEERS_FILE="$PEERS_FILE"
   spawn "$ROOT/deps/stardust" "$ROOT/var/log/stardust-api.log" bun apps/api/dist/main.js
 ) >"$ROOT/var/run/stardust-api.pid"
 wait_http "http://127.0.0.1:$STARDUST_API_PORT/health" || {
