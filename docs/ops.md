@@ -49,6 +49,7 @@ Matrix-OS，简写 Mos。它是 Decentralized Distributed Operating System。运
 - `config/system.local.env`：本机覆盖，`up.sh`、`down.sh` 和客户端都会读。
 - `MOS_NODE_ID`：本机节点编号，也是 stardust 工人编号。默认短主机名，`bun scripts/node-id.ts` 可看。多机时每台必须不同，撞编号的工人拒绝启动。
 - 成员表：`up.sh` 拉起时把本机登记进系统命名空间（`MOS_SYSTEM_NAMESPACE`，默认 `mos-system`）。`bun scripts/mos-member.ts list` 看全部机器和版本号，`drain`、`activate`、`retire <编号>` 改状态，`watch` 跟着看变化。编号被另一台未退役的机器登记过时 `up.sh` 退出；那台机器确实不用了，先 `retire` 它的编号。
+- 节点认证：在一台机器上执行 `bun scripts/mos-member.ts ca`，生成集群 CA 私钥（`var/ca/node-ca.key`，只放在这一台，备份好），把打印出来的 `MOS_NODE_CA=…` 写进每台机器的 `config/system.local.env`，重新 `up`。持有 CA 的机器自己批准自己；别的机器 `up` 后是待批，工人不领取，在持有 CA 的机器上执行 `mos-member approve <编号>` 后 5 秒内开始领取。`retire` 会同时吊销凭证。凭证默认 30 天（`MOS_NODE_CRED_DAYS`），要定时执行 `mos-member renew`。
 - 两端要使用同一份 s3dfs 任务桶和相同的 `STARDUST_TOKEN`。工人启动时自动写能力和租约；`MOS_NODES` 只供不支持新版心跳的旧环境兜底。
 
 真正执行仍在领取到任务的宿主上。跨机队列配置和故障接管尚未由仓库自动完成，见 [还缺什么](gaps.md)。

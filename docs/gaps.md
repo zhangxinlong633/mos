@@ -13,6 +13,7 @@
 - Neo Agent 可以查看四项业务是否在岗，也可以启动这一节点。
 - 三个组件接受命名空间。不传时保持原来的键。Mos 调用时使用 `MOS_NAMESPACE`，默认 `mos`。
 - 成员表在系统命名空间 `mos-system` 里，带全局版本号和状态，`up.sh` 拉起时登记本机，`bun scripts/mos-member.ts list` 可看。同一编号被另一台机器占着时拒绝拉起。
+- 配了 `MOS_NODE_CA` 后，工人领取和心跳要带集群 CA 签发的节点凭证，未批准的机器不能领取，吊销后 10 秒内被拒。默认没开，`mos-diag tasks` 会标明。
 
 `scripts/up.sh` 拉起的是一个节点。记录和文件的副本按单机收成 1。
 

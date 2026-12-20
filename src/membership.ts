@@ -31,6 +31,8 @@ export type Member = {
   roles: MemberRole[];
   /** 本机 Mos 的版本（提交号），不是成员表版本。 */
   version: string;
+  /** 节点公钥（开启节点认证时），base64 的 SPKI DER。 */
+  publicKey?: string;
   joinedAt: number;
   status: MemberStatus;
   updatedAt: number;
@@ -210,6 +212,7 @@ export type JoinInput = {
   addresses: MemberAddresses;
   roles: MemberRole[];
   version: string;
+  publicKey?: string;
   /** 已获批准（比如写在 MOS_CLUSTER 里）的机器直接在册，否则待批。 */
   approved: boolean;
   now: number;
@@ -227,6 +230,7 @@ export function decideJoin(current: Member | null, input: JoinInput): Omit<Membe
     addresses: input.addresses,
     roles: [...input.roles].sort(),
     version: input.version,
+    ...(input.publicKey ? { publicKey: input.publicKey } : {}),
   };
   const startStatus: MemberStatus = input.approved ? "active" : "pending";
   if (!current) return { ...fresh, joinedAt: input.now, status: startStatus };
@@ -239,6 +243,7 @@ export function decideJoin(current: Member | null, input: JoinInput): Omit<Membe
     status === current.status &&
     current.hostname === fresh.hostname &&
     current.version === fresh.version &&
+    current.publicKey === fresh.publicKey &&
     JSON.stringify(current.addresses) === JSON.stringify(fresh.addresses) &&
     JSON.stringify(current.roles) === JSON.stringify(fresh.roles);
   if (same) return null;

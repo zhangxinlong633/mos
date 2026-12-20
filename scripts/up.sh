@@ -119,6 +119,11 @@ bun "$ROOT/scripts/mos-member.ts" join || {
 
 S3DFS_API_URL="http://127.0.0.1:$S3DFS_API_PORT"
 QUEUE_PEERS="$MOS_QUEUE_PEER_LIST"
+# 配了 MOS_NODE_CA 就开启节点认证：工人领取和心跳都要带凭证，密钥在 join 时生成。
+NODE_KEY_FILE=""
+if [ -n "${MOS_NODE_CA:-}" ]; then
+  NODE_KEY_FILE="$ROOT/${MOS_NODE_KEY_FILE:-var/node/node.key}"
+fi
 # 队列只在 worker 进程里。api 用另一个节点名，把任务推到这台 worker。
 (
   export S3DFS_API_URL="$S3DFS_API_URL"
@@ -131,6 +136,8 @@ QUEUE_PEERS="$MOS_QUEUE_PEER_LIST"
   export STARDUST_QUEUE_HOST="$MOS_QUEUE_BIND"
   export STARDUST_QUEUE_PORT="$STARDUST_QUEUE_PORT"
   export STARDUST_LABELS="${STARDUST_LABELS:+$STARDUST_LABELS,}$MOS_WORKER_LABELS"
+  export STARDUST_NODE_CA="${MOS_NODE_CA:-}"
+  export STARDUST_NODE_KEY_FILE="$NODE_KEY_FILE"
   spawn "$ROOT/deps/stardust" "$ROOT/var/log/stardust-worker.log" bun apps/worker/src/main.ts
 ) >"$ROOT/var/run/stardust-worker.pid"
 worker_alive() {
@@ -165,6 +172,7 @@ fi
   export STARDUST_TOKEN="$STARDUST_TOKEN"
   export STARDUST_REQUIRE_S3DFS=1
   export STARDUST_NODE_ID=dos-api
+  export STARDUST_NODE_CA="${MOS_NODE_CA:-}"
   export STARDUST_QUEUE_PEERS="$QUEUE_PEERS"
   spawn "$ROOT/deps/stardust" "$ROOT/var/log/stardust-api.log" bun apps/api/dist/main.js
 ) >"$ROOT/var/run/stardust-api.pid"
@@ -174,6 +182,7 @@ wait_http "http://127.0.0.1:$STARDUST_API_PORT/health" || {
   fail
 }
 worker_alive || worker_gone
+bun "$ROOT/scripts/mos-member.ts" credential || fail
 
 echo $$ >"$ROOT/var/run/up.pid"
 echo "up  $MOS_MODE $STARDUST_WORKER_ID@$MOS_SELF_HOST  record :$RECORD_PORT  s3dfs :$S3DFS_API_PORT  stardust :$STARDUST_API_PORT"

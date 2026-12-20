@@ -248,11 +248,15 @@ async function diagTasks(): Promise<string[]> {
       ...(fleet.skewed.length
         ? [line("时钟偏差", `${c.red}${fleet.skewed.map((w) => `${w.id} ${w.skewMs > 0 ? "快" : "慢"} ${Math.round(Math.abs(w.skewMs) / 1000)} 秒`).join(" · ")}${c.reset}（在线判断不受影响，但请对时）`)]
         : []),
+      ...(fleet.unverified.length
+        ? [line("未认证", `${c.red}${fleet.unverified.map((w) => `${w.id}（${w.reason}）`).join(" · ")}${c.reset}（按离线算，不能领取）`)]
+        : []),
     ]
     : [line("工人状态", "读不到工人心跳")];
   const brief = [
     `${c.bold}分布式任务 排查${c.reset}`,
     line("摘要", `工人 ${alive}/${workers.total ?? "—"} · 并发上限 ${concurrency} · 配额 ${quota > 0 ? String(quota) : "未设限"} · 速率 ${rate > 0 ? String(rate) : "未设限"}/min`),
+    line("节点认证", (api.body as { nodeAuth?: boolean } | null)?.nodeAuth ? "已开启：领取和心跳要带凭证" : `${c.red}未开启${c.reset}：拿到共用令牌就能接入工人（见 mos-member ca）`),
     ...fleetLines,
     line("计数", `排队 ${counts.queued ?? q.depth ?? "—"} · 运行 ${counts.running ?? "—"} · 成功/失败/取消 ${counts.succeeded ?? "—"}/${counts.failed ?? "—"}/${counts.cancelled ?? "—"}`),
   ];

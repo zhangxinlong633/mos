@@ -36,6 +36,30 @@ export async function auditMemberChange(
     now,
     detail: { from, to: STATUS_LABEL[change.member.status], version: change.version },
   });
+  await writeSystemAudit(env, now, entry);
+}
+
+/** 凭证签发、吊销这类不改成员表的动作。 */
+export async function auditMemberEvent(
+  env: SystemEnv,
+  input: { actor: string; node: string; action: string; id: string; ok?: boolean; detail?: Record<string, unknown>; error?: string },
+): Promise<void> {
+  const now = Date.now();
+  const entry = buildAuditEntry({
+    actor: input.actor,
+    action: input.action,
+    target: `member/${input.id}`,
+    ok: input.ok ?? true,
+    namespace: systemNamespace(env),
+    node: input.node,
+    now,
+    detail: input.detail,
+    error: input.error,
+  });
+  await writeSystemAudit(env, now, entry);
+}
+
+async function writeSystemAudit(env: SystemEnv, now: number, entry: unknown): Promise<void> {
   auditSeq = (auditSeq + 1) % 10_000;
-  await putRecord(env, ns, auditKey({ now, seq: auditSeq }), JSON.stringify(entry));
+  await putRecord(env, systemNamespace(env), auditKey({ now, seq: auditSeq }), JSON.stringify(entry));
 }

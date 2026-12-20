@@ -76,6 +76,14 @@ describe("登记", () => {
     expect((await join(store, "n1")).member?.status).toBe("active");
   });
 
+  test("同一台机器换了节点密钥，重新登记会更新公钥并涨版本", async () => {
+    const store = new MemoryStore();
+    await join(store, "n1", { publicKey: "k1" });
+    const again = await join(store, "n1", { publicKey: "k2" });
+    expect(again).toMatchObject({ changed: true, version: 2 });
+    expect(again.member?.publicKey).toBe("k2");
+  });
+
   test("同一编号换了主机指纹被拒绝，并说明谁占着", async () => {
     const store = new MemoryStore();
     await join(store, "n1");

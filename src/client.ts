@@ -233,6 +233,36 @@ export async function listWorkers(env: SystemEnv, signal?: AbortSignal): Promise
   return Array.isArray(body.workers) ? body.workers : [];
 }
 
+/** 节点凭证（stardust 开启节点认证时）。没有返回 null。 */
+export async function getNodeCredential<T>(env: SystemEnv, nodeId: string): Promise<T | null> {
+  const res = await fetch(`${serviceOrigin(env, "stardust")}/v1/nodes/${encodeURIComponent(nodeId)}/credential`, {
+    headers: auth(env),
+  });
+  if (res.status === 404) return null;
+  const text = await res.text();
+  if (!res.ok) throw new Error(text || `读不到 ${nodeId} 的节点凭证：${res.status}`);
+  return (JSON.parse(text) as { credential: T }).credential;
+}
+
+export async function putNodeCredential(env: SystemEnv, credential: { nodeId: string }): Promise<void> {
+  const res = await fetch(`${serviceOrigin(env, "stardust")}/v1/nodes/${encodeURIComponent(credential.nodeId)}/credential`, {
+    method: "PUT",
+    headers: { ...auth(env), "content-type": "application/json" },
+    body: JSON.stringify(credential),
+  });
+  if (!res.ok) throw new Error(`${credential.nodeId} 的节点凭证没有交给 stardust：${res.status} ${await res.text()}`);
+}
+
+/** 吊销 nodeId 在 at 及以前签发的凭证。 */
+export async function revokeNode(env: SystemEnv, nodeId: string, at: number): Promise<void> {
+  const res = await fetch(`${serviceOrigin(env, "stardust")}/v1/nodes/${encodeURIComponent(nodeId)}/revoke`, {
+    method: "POST",
+    headers: { ...auth(env), "content-type": "application/json" },
+    body: JSON.stringify({ at }),
+  });
+  if (!res.ok) throw new Error(`${nodeId} 没有吊销：${res.status} ${await res.text()}`);
+}
+
 export type JobProgress = { status?: string; exitCode?: number | null; lastError?: string | null };
 
 export async function waitTask(env: SystemEnv, id: string, attempts = 40): Promise<JobProgress & { waitTimedOut?: boolean }> {

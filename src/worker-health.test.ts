@@ -50,4 +50,14 @@ describe("工人汇总", () => {
   test("没上报偏差的旧工人不算偏差", () => {
     expect(summarizeWorkers([{ id: "old" }]).skewed).toEqual([]);
   });
+
+  test("心跳没通过节点认证的算离线，并带上原因", () => {
+    const summary = summarizeWorkers([
+      { id: "ok" },
+      { id: "x", stale: true, authError: "x 已被吊销" },
+      { id: "gone", stale: true },
+    ]);
+    expect(summary).toMatchObject({ online: 1, offline: 2 });
+    expect(summary.unverified).toEqual([{ id: "x", reason: "x 已被吊销" }]);
+  });
 });

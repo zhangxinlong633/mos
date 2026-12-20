@@ -2,16 +2,19 @@
  * 成员表命令行。
  * 用法：bun scripts/mos-member.ts list [--json]
  *       bun scripts/mos-member.ts join                 登记本机（up.sh 调用）
+ *       bun scripts/mos-member.ts credential           本机凭证缺失或快过期时签发（up.sh 在 stardust 起来后调用）
  *       bun scripts/mos-member.ts approve|drain|activate|retire <编号>
+ *       bun scripts/mos-member.ts renew                给快过期的在册成员重签凭证
+ *       bun scripts/mos-member.ts ca                   生成集群 CA，打印要写进 MOS_NODE_CA 的公钥
  *       bun scripts/mos-member.ts watch [秒]            按版本号增量拉取，有变化就打印
  */
 import { spawnSync } from "node:child_process";
 import { readFileSync } from "node:fs";
 import { arch, hostname, platform } from "node:os";
 import { resolve } from "node:path";
-import { openClient } from "../src/client.ts";
+import { getNodeCredential, openClient, putNodeCredential, revokeNode } from "../src/client.ts";
 import { clusterLayout } from "../src/cluster-config.ts";
-import { auditMemberChange, memberStore } from "../src/member-store.ts";
+import { auditMemberChange, auditMemberEvent, memberStore } from "../src/member-store.ts";
 import {
   MemberConflictError,
   STATUS_LABEL,
@@ -25,6 +28,18 @@ import {
   type MemberStatus,
   type MemberTable,
 } from "../src/membership.ts";
+import {
+  caKeyFile,
+  credentialDays,
+  issueNodeCredential,
+  loadCa,
+  loadOrCreateKey,
+  needsRenewal,
+  nodeAuthEnabled,
+  nodeKeyFile,
+  publicKeyOf,
+  type NodeCredential,
+} from "../src/node-credential.ts";
 import { localNodeId } from "../src/node-identity.ts";
 
 const root = resolve(import.meta.dir, "..");
@@ -33,6 +48,7 @@ const store = memberStore(env);
 const [command = "list", ...args] = process.argv.slice(2);
 const self = localNodeId(env);
 const actor = process.env.MOS_ACTOR || process.env.USER || "operator";
+const authOn = nodeAuthEnabled(env);
 
 function machineId(): string {
   try {
@@ -58,14 +74,44 @@ function line(m: Member): string {
 }
 
 function print(table: MemberTable): void {
-  console.log(`成员表版本 ${table.version}，${table.members.length} 台`);
+  console.log(`成员表版本 ${table.version}，${table.members.length} 台。节点认证${authOn ? "已开启" : "未开启（凭证不校验）"}`);
   for (const m of table.members) console.log(line(m));
+}
+
+function requireCa() {
+  if (!authOn) throw new Error("节点认证未开启：先执行 mos-member ca，把公钥写进 MOS_NODE_CA。");
+  const ca = loadCa(root, env);
+  if (!ca) throw new Error(`本机没有集群 CA 私钥（${caKeyFile(root, env)}），要在持有 CA 的机器上执行。`);
+  return ca;
+}
+
+/** 签发并交给 stardust；已有凭证还新鲜就不动。 */
+async function issueFor(member: Member, force: boolean): Promise<"issued" | "fresh"> {
+  if (!member.publicKey) throw new Error(`${member.id} 没有登记节点公钥：在那台机器上开启节点认证后重新 up。`);
+  const ca = requireCa();
+  const now = Date.now();
+  const current = await getNodeCredential<NodeCredential>(env, member.id);
+  if (!force && !needsRenewal(current, member.publicKey, now)) return "fresh";
+  const credential = issueNodeCredential(ca, { nodeId: member.id, publicKey: member.publicKey, now, days: credentialDays(env) });
+  await putNodeCredential(env, credential);
+  await auditMemberEvent(env, {
+    actor,
+    node: self,
+    action: "member.credential",
+    id: member.id,
+    detail: { expiresAt: new Date(credential.expiresAt).toISOString() },
+  });
+  return "issued";
 }
 
 async function join(): Promise<void> {
   const { vars } = clusterLayout(env, self);
   const queuePort = env.STARDUST_QUEUE_PORT || "9750";
   const host = hostname();
+  const publicKey = authOn ? publicKeyOf(loadOrCreateKey(nodeKeyFile(root, env))) : undefined;
+  // 没开节点认证时，能走到这里说明本机写在配置里（单机，或在 MOS_CLUSTER 里），直接在册。
+  // 开了以后只有持有 CA 的机器自己批准自己，其余待批，由运维 approve。
+  const approved = !authOn || loadCa(root, env) !== null;
   const change = await changeMember(store, self, (cur) =>
     decideJoin(cur, {
       id: self,
@@ -79,14 +125,50 @@ async function join(): Promise<void> {
       },
       roles: ["record", "index", "block", "queue", "worker"],
       version: gitVersion(),
-      // 能走到这里说明本机写在配置里（单机，或在 MOS_CLUSTER 里）。只配种子、待批准的登记要等 1.2、1.3。
-      approved: true,
+      publicKey,
+      approved,
       now: Date.now(),
     }),
   );
   await auditMemberChange(env, { actor, node: self, action: "member.join", change });
   const m = change.member!;
   console.log(change.changed ? `已登记 ${line(m)}（成员表版本 ${change.version}）` : `已在成员表里 ${line(m)}`);
+  if (m.status === "pending") console.log(`${self} 待批：在持有集群 CA 的机器上执行 bun scripts/mos-member.ts approve ${self}`);
+}
+
+/** 本机凭证：本机持有 CA 且在册就自己签；否则只报告状态。 */
+async function credential(): Promise<void> {
+  if (!authOn) {
+    console.log("节点认证未开启，不签发凭证。");
+    return;
+  }
+  const table = await readMemberTable(store);
+  const me = table.members.find((m) => m.id === self);
+  if (!me) throw new Error(`${self} 不在成员表里，先 join。`);
+  if (me.status !== "active" && me.status !== "draining") {
+    console.log(`${self} 现在是${STATUS_LABEL[me.status]}，没有凭证的工人不会领取任务。`);
+    return;
+  }
+  if (!loadCa(root, env)) {
+    const current = await getNodeCredential<NodeCredential>(env, self);
+    console.log(current ? `${self} 的凭证有效期到 ${new Date(current.expiresAt).toISOString()}` : `${self} 还没有凭证，等持有 CA 的机器 approve。`);
+    return;
+  }
+  const result = await issueFor(me, false);
+  console.log(result === "issued" ? `已给 ${self} 签发节点凭证` : `${self} 的节点凭证还有效`);
+}
+
+async function renew(): Promise<void> {
+  const table = await readMemberTable(store);
+  let issued = 0;
+  for (const m of table.members) {
+    if ((m.status !== "active" && m.status !== "draining") || !m.publicKey) continue;
+    if ((await issueFor(m, false)) === "issued") {
+      issued += 1;
+      console.log(`重签 ${m.id}`);
+    }
+  }
+  console.log(`重签了 ${issued} 台`);
 }
 
 const STATUS_COMMANDS: Record<string, MemberStatus> = {
@@ -98,9 +180,29 @@ const STATUS_COMMANDS: Record<string, MemberStatus> = {
 
 async function setStatus(id: string | undefined, to: MemberStatus): Promise<void> {
   if (!id) throw new Error(`用法：mos-member ${command} <编号>`);
+  if (command === "approve" && authOn) requireCa();
   const change = await changeMember(store, id, (cur) => decideStatus(cur, id, to));
   await auditMemberChange(env, { actor, node: self, action: `member.${command}`, change });
   console.log(change.changed ? `${id} 改为${STATUS_LABEL[to]}（成员表版本 ${change.version}）` : `${id} 已经是${STATUS_LABEL[to]}`);
+  if (!authOn) return;
+  if (command === "approve" && change.member) {
+    const result = await issueFor(change.member, change.changed);
+    console.log(result === "issued" ? `已给 ${id} 签发节点凭证` : `${id} 的节点凭证还有效`);
+  }
+  if (to === "retired") {
+    const at = Date.now();
+    await revokeNode(env, id, at);
+    await auditMemberEvent(env, { actor, node: self, action: "member.revoke", id, detail: { revokedAt: new Date(at).toISOString() } });
+    console.log(`已吊销 ${id} 的节点凭证，10 秒内各队列拒绝它领取`);
+  }
+}
+
+function ca(): void {
+  const file = caKeyFile(root, env);
+  const key = loadOrCreateKey(file);
+  console.log(`集群 CA 私钥：${file}（只放在批准节点的那台机器上，备份好）`);
+  console.log(`把下面这一行写进每台机器的 config/system.local.env，然后重新 up：`);
+  console.log(`MOS_NODE_CA=${publicKeyOf(key)}`);
 }
 
 async function watch(seconds: number): Promise<void> {
@@ -124,12 +226,18 @@ try {
     else print(table);
   } else if (command === "join") {
     await join();
+  } else if (command === "credential") {
+    await credential();
+  } else if (command === "renew") {
+    await renew();
+  } else if (command === "ca") {
+    ca();
   } else if (command in STATUS_COMMANDS) {
     await setStatus(args[0], STATUS_COMMANDS[command]);
   } else if (command === "watch") {
     await watch(Number(args[0] ?? 2));
   } else {
-    throw new Error(`不认识的命令 ${command}。可用：list、join、approve、drain、activate、retire、watch`);
+    throw new Error(`不认识的命令 ${command}。可用：list、join、credential、approve、drain、activate、retire、renew、ca、watch`);
   }
 } catch (err) {
   console.error(err instanceof Error ? err.message : String(err));

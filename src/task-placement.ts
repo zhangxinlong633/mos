@@ -10,6 +10,8 @@ export type WorkerHeartbeat = {
   active?: number;
   slots?: number;
   skewMs?: number;
+  /** stardust 开启节点认证后，心跳没通过核对的原因；这样的工人已按离线算。 */
+  authError?: string;
 };
 
 /** 队列只精确匹配一个标签。按实际规格分组，不枚举所有资源下限。 */
