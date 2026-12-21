@@ -101,7 +101,7 @@
 本机已接上代码：Linux cgroup v2、GPU 编号分配、磁盘不足停止领取、可选 iptables 拦控制面端口、按余量派发、预留、成组提交（按空闲槽位与余量模拟扣减 + 统一 `gangId` + 中途失败自动回滚）、高优先级等待超时抢占与重入队（`preemptAfterSec` + `src/preempt.ts`）、按命名空间资源用量的加权公平共享调度（`src/fair-share.ts`）、分层数据就近/空闲/历史耗时派发、按命名空间轮转、成员表 `MOS_RACK`、周期任务入口、等待超时、按历史耗时预检。这台 Mac 上没有 Linux cgroup、CUDA 和 iptables，这三项要在 Linux 工人上验。
 
 - [ ] 3.8 尾巴：抢占逻辑与重入队已接上（`src/preempt.ts` + `operator`）；多机满载场景下宽限期信号收敛还需真机验收。
-- [ ] 3.10 尾巴：Mos 侧已改为分层就近优先且扫描全部输入副本；s3dfs 仍需确保多机副本位置接口返回真实块节点。
+- [x] 3.10 尾巴：Mos 侧已改为分层就近优先且扫描全部输入副本；`deps/s3dfs` 已实现 `GET /_s3dfs/locate` 返回真实副本块节点（需将在线旧版 `s3dfs` 升级到 `deps/s3dfs` 后生效）。
 - [ ] 3.3 尾巴：每任务独立临时目录与按字节磁盘配额清理已接入（`src/task-workdir.ts` + `src/fork.ts`）；多机容器/OS 级硬限额仍需在 Linux 工人上验。
 
 ### 第 4 档：远，运维生命周期
