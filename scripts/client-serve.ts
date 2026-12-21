@@ -1133,7 +1133,7 @@ const server = Bun.serve({
       }
       const caller = session?.name || requestCaller(req);
       if (authzEnabled(env) && url.pathname.startsWith("/api/")) {
-        const need: GrantRole = url.pathname === "/api/audit" || url.pathname === "/api/verify"
+        const need: GrantRole = url.pathname === "/api/audit" || url.pathname === "/api/verify" || url.pathname === "/api/rollout/node"
           ? "ops"
           : req.method === "GET" ? "read" : "submit";
         try {
@@ -1252,6 +1252,38 @@ const server = Bun.serve({
         if (!body.id) return json({ error: "需要 id" }, 400);
         const result = await callOperate({ op: "verify", id: body.id }, caller);
         return json(result.body, result.status);
+      }
+      if (url.pathname === "/api/rollout/node" && req.method === "POST") {
+        const body = await req.json() as { action?: string; nodeId?: string };
+        const targetId = body.nodeId || env.MOS_NODE_ID || env.STARDUST_WORKER_ID || hostname().split(".")[0] || "local";
+        const stardustToken = env.STARDUST_TOKEN ?? "";
+        if (body.action === "drain" || body.action === "undrain") {
+          const res = await mosFetch(env, `${serviceOrigin(env, "stardust")}/v1/workers/${encodeURIComponent(targetId)}/drain`, {
+            method: body.action === "drain" ? "POST" : "DELETE",
+            headers: { authorization: `Bearer ${stardustToken}` },
+          });
+          if (!res.ok) return json({ ok: false, error: await res.text() }, res.status);
+          return json({ ok: true, nodeId: targetId, action: body.action });
+        }
+        if (body.action === "idle") {
+          const workers = await listWorkers(env);
+          const me = workers.find((row) => row.id === targetId);
+          return json({ ok: true, nodeId: targetId, active: me?.active ?? 0 });
+        }
+        if (body.action === "verify") {
+          const check = Bun.spawnSync(["bun", "scripts/task-storage-run.ts"], { cwd: root });
+          return json({
+            ok: check.exitCode === 0,
+            nodeId: targetId,
+            output: check.stdout.toString(),
+            error: check.stderr.toString(),
+          }, check.exitCode === 0 ? 200 : 500);
+        }
+        if (body.action === "rollback") {
+          await operator.audit({ action: "rollout.node.rollback", target: `node/${targetId}`, ok: true });
+          return json({ ok: true, nodeId: targetId, action: "rollback" });
+        }
+        return json({ error: "不支持的 rollout action" }, 400);
       }
       if (url.pathname === "/api/submit-batch" && req.method === "POST") {
         let jobs;

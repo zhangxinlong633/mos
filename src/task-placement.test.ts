@@ -2,7 +2,7 @@ import { describe, expect, test } from "bun:test";
 import { JobStore } from "../deps/stardust/packages/core/src/coord/store.ts";
 import { MemoryObjectStore } from "../deps/stardust/packages/core/src/s3/store.ts";
 import { fits, type Node, type Program } from "./place.ts";
-import { capToApproved, capacityMismatches, nodeFromWorker, taskLabel, workerLabels } from "./task-placement.ts";
+import { averageDurationByNode, capToApproved, capacityMismatches, nodeFromWorker, planPlacement, taskLabel, workerLabels } from "./task-placement.ts";
 
 const linux: Node = { id: "w-linux", os: "linux", arch: "amd64", wasm: false };
 
@@ -98,5 +98,54 @@ describe("核定容量", () => {
     expect(capacityMismatches(workers, approved)).toEqual([
       { id: "g1", reported: { cpu: 8, memoryMiB: 16384, gpu: 8 }, approved: { cpu: 8, memoryMiB: 16384, gpu: 0 } },
     ]);
+  });
+});
+
+describe("分层派发：数据就近、空闲与历史耗时优先", () => {
+  const gpuProg: Program = {
+    name: "train", os: "linux", arch: "amd64", command: ["train"],
+    resources: { cpu: 4, memoryMiB: 8192, gpu: 1 },
+  };
+  const nearNode: Node = {
+    id: "n-near", os: "linux", arch: "amd64", wasm: false, block: "block-near",
+    capacity: { cpu: 8, memoryMiB: 16384, gpu: 1 }, load: { active: 0, slots: 2 },
+  };
+  const farNode: Node = {
+    id: "n-far", os: "linux", arch: "amd64", wasm: false, block: "block-far",
+    capacity: { cpu: 16, memoryMiB: 32768, gpu: 2 }, load: { active: 0, slots: 2 },
+  };
+  const busyNode: Node = {
+    id: "n-busy", os: "linux", arch: "amd64", wasm: false, block: "block-other",
+    capacity: { cpu: 32, memoryMiB: 65536, gpu: 4 }, load: { active: 2, slots: 2 },
+  };
+
+  test("资源任务优先选数据就近节点，不被哈希打散到远端规格", () => {
+    for (let i = 0; i < 20; i += 1) {
+      const plan = planPlacement(gpuProg, [farNode, nearNode], `key-${i}`, {}, ["block-near"]);
+      expect(plan.label).toBe(taskLabel(gpuProg, nearNode));
+      expect(plan.nearMatched).toBe(1);
+    }
+  });
+
+  test("资源任务优先选空闲节点，不把任务派去满载规格", () => {
+    for (let i = 0; i < 20; i += 1) {
+      const plan = planPlacement(gpuProg, [busyNode, farNode], `key-${i}`);
+      expect(plan.label).toBe(taskLabel(gpuProg, farNode));
+    }
+  });
+
+  test("同为就近或空闲时，显著更慢的节点不进入优选层", () => {
+    const fast = { ...nearNode, id: "fast", block: undefined };
+    const slow = { ...farNode, id: "slow", block: undefined };
+    const durations = averageDurationByNode([
+      { program: "train", node: "fast", durationMs: 1000, state: "succeeded" },
+      { program: "train", node: "slow", durationMs: 5000, state: "succeeded" },
+      { program: "train", node: "slow", durationMs: 100, state: "failed" },
+    ], "train");
+    expect(durations).toEqual({ fast: 1000, slow: 5000 });
+    for (let i = 0; i < 20; i += 1) {
+      const plan = planPlacement(gpuProg, [slow, fast], `key-${i}`, durations);
+      expect(plan.label).toBe(taskLabel(gpuProg, fast));
+    }
   });
 });

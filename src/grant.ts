@@ -52,8 +52,8 @@ export function checkNamespace(namespace: string): string {
 
 /** 操作需要的最低角色。 */
 export function roleForOp(op: string): GrantRole {
-  if (op === "list" || op === "get" || op === "plan" || op === "cron-list") return "read";
-  if (op === "submit" || op === "submit-batch" || op === "delete" || op === "file" || op === "cron") return "submit";
+  if (op === "list" || op === "get" || op === "wait" || op === "result" || op === "log" || op === "plan" || op === "cron-list" || op === "read-file" || op === "ai-resume") return "read";
+  if (op === "submit" || op === "submit-batch" || op === "delete" || op === "file" || op === "cron" || op === "ai-decision") return "submit";
   if (op === "verify") return "ops";
   throw new Error(`不认识的操作 ${op}。`);
 }

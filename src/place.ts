@@ -23,10 +23,14 @@ export type Program = {
   module?: string;
   command?: string[];
   resources?: Resources;
+  /** 单任务临时目录磁盘配额，单位 MiB。 */
+  diskQuotaMiB?: number;
   /** stardust 单次执行时限，单位秒。 */
   timeoutSec?: number;
   /** 越小越先跑，-20 到 20。 */
   priority?: number;
+  /** 高优先级任务排队超过该秒数后，允许抢占同规格低优先级运行中任务。 */
+  preemptAfterSec?: number;
   delaySec?: number;
   dependsOn?: string[];
   /** wait：没有对得上的机器时排队；fail：立刻说明。默认 fail。 */

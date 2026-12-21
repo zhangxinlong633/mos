@@ -25,16 +25,18 @@ function paint(ok: boolean, good: string, bad: string): string {
   return ok ? `${color.green}${good}${color.reset}` : `${color.red}${bad}${color.reset}`;
 }
 
+const token = env.STARDUST_TOKEN ?? "";
+const authHeaders = token ? { authorization: `Bearer ${token}` } : undefined;
 const record = await probe(`${serviceOrigin(env, "record")}/_dleveldb/chord/ping`);
 const disk = await s3dfsHealth(env);
 const diskBody = (disk.body && typeof disk.body === "object") ? disk.body as { replicaShort?: number; liveBlocks?: number; dataReplicas?: number } : {};
-const task = await probe(`${serviceOrigin(env, "stardust")}/health`);
+const task = await probe(`${serviceOrigin(env, "stardust")}/health`, authHeaders);
 // 队列口可能要令牌，能连上即视为工人进程在。
-const queue = await probe(`${mosScheme(env)}://127.0.0.1:${env.STARDUST_QUEUE_PORT ?? "9750"}/`);
+const queueHost = env.STARDUST_QUEUE_HOST?.trim() || "127.0.0.1";
+const queue = await probe(`${mosScheme(env)}://${queueHost}:${env.STARDUST_QUEUE_PORT ?? "9750"}/`);
 const recordOk = record.ok;
 const taskOk = task.ok;
 const queueOk = queue.reach;
-const token = env.STARDUST_TOKEN ?? "";
 
 type Overview = {
   workers?: { alive?: number };

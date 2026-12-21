@@ -59,6 +59,7 @@ Matrix-OS，简写 Mos。它是 Decentralized Distributed Operating System。运
 - 日志、容量、扩缩信号：`bun scripts/mos-logs.ts`、`GET /api/capacity`、`bun scripts/mos-scale.ts`。
 - 备份和恢复：`bun scripts/mos-backup.ts`，再按 [灾难恢复](disaster-recovery.md) 用 `mos-restore`。
 - 机架：`MOS_ZONE` 之外可写 `MOS_RACK`。队列总份数：`STARDUST_QUEUE_REPLICAS`，建议至少 3。
+- Neo 控制：`bun scripts/sync-neo-config.ts` 后，`mos_operate` 管任务的 plan/submit/wait/result/log/verify/delete，`mos_system` 管容量、用量、成员、日志、备份、本机升级自检、续签、配额和授权。`mos_system` 只跑白名单脚本；开了授权时维护动作要求运维角色并写审计，密钥值不提供给对话工具。
 - 两端要使用同一份 s3dfs 任务桶和相同的 `STARDUST_TOKEN`。工人启动时自动写能力和租约；`MOS_NODES` 只供不支持新版心跳的旧环境兜底。
 
 真正执行仍在领取到任务的宿主上。跨机队列配置和故障接管尚未由仓库自动完成，见 [还缺什么](gaps.md)。

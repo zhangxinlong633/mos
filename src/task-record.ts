@@ -42,6 +42,16 @@ export type TaskRecord = {
   caller?: string;
   traceId?: string;
   rerunOf?: string;
+  programPath?: string;
+  label?: string;
+  priority?: number;
+  gangId?: string;
+  gangIndex?: number;
+  gangSize?: number;
+  preemptedCount?: number;
+  preemptedBy?: string;
+  preemptedReason?: string;
+  requeuedAs?: string;
   secrets?: string[];
   resources?: { cpu?: number; memoryMiB?: number; gpu?: number };
   waiting?: boolean;
@@ -73,6 +83,13 @@ export function buildTaskRecord(input: {
   caller?: string;
   traceId?: string;
   rerunOf?: string;
+  programPath?: string;
+  label?: string;
+  priority?: number;
+  gangId?: string;
+  gangIndex?: number;
+  gangSize?: number;
+  preemptedCount?: number;
   secrets?: string[];
   resources?: { cpu?: number; memoryMiB?: number; gpu?: number };
   waiting?: boolean;
@@ -98,6 +115,13 @@ export function buildTaskRecord(input: {
     ...(input.caller ? { caller: input.caller } : {}),
     ...(input.traceId ? { traceId: input.traceId } : {}),
     ...(input.rerunOf ? { rerunOf: input.rerunOf } : {}),
+    ...(input.programPath ? { programPath: input.programPath } : {}),
+    ...(input.label ? { label: input.label } : {}),
+    ...(input.priority !== undefined ? { priority: input.priority } : {}),
+    ...(input.gangId ? { gangId: input.gangId } : {}),
+    ...(input.gangIndex !== undefined ? { gangIndex: input.gangIndex } : {}),
+    ...(input.gangSize !== undefined ? { gangSize: input.gangSize } : {}),
+    ...(input.preemptedCount ? { preemptedCount: input.preemptedCount } : {}),
     ...(input.secrets?.length ? { secrets: input.secrets } : {}),
     ...(input.resources ? { resources: input.resources } : {}),
     ...(input.waiting ? { waiting: true } : {}),

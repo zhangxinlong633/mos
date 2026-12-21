@@ -56,14 +56,20 @@ export function taskLabel(program: Program, selected?: Node): string {
   return `mos.task.${runtime}.${need.os}.${need.arch}`;
 }
 
-/** 预检与提交共用。异构集群按工作键分散到各规格，避免永远选中第一台。 */
+/** 预检与提交共用。先按数据就近、空闲槽位与历史耗时分层，只在最高优层内按工作键分散，避免哈希覆盖就近与空闲优先。 */
 export function planPlacement(program: Program, nodes: Node[], key: string, durationByNode: Record<string, number> = {}, nearBlocks: string[] = []) {
+  const nearSet = new Set(nearBlocks);
+  const isNear = (node: Node) => Boolean(node.block && nearSet.has(node.block));
+  const freeSlots = (node: Node) => Math.max(0, (node.load?.slots ?? 1) - (node.load?.active ?? 0));
   const matches = nodes.filter((node) => fits(program, node)).sort((a, b) => {
-    const nearA = a.block && nearBlocks.includes(a.block) ? 1 : 0;
-    const nearB = b.block && nearBlocks.includes(b.block) ? 1 : 0;
+    const nearA = isNear(a) ? 1 : 0;
+    const nearB = isNear(b) ? 1 : 0;
     if (nearA !== nearB) return nearB - nearA;
-    const freeA = (a.load?.slots ?? 1) - (a.load?.active ?? 0);
-    const freeB = (b.load?.slots ?? 1) - (b.load?.active ?? 0);
+    const hasFreeA = freeSlots(a) > 0 ? 1 : 0;
+    const hasFreeB = freeSlots(b) > 0 ? 1 : 0;
+    if (hasFreeA !== hasFreeB) return hasFreeB - hasFreeA;
+    const freeA = freeSlots(a);
+    const freeB = freeSlots(b);
     if (freeA !== freeB) return freeB - freeA;
     const slowA = durationByNode[a.id] ?? 0;
     const slowB = durationByNode[b.id] ?? 0;
@@ -73,10 +79,26 @@ export function planPlacement(program: Program, nodes: Node[], key: string, dura
   const workers = matches.map((node) => ({
     id: node.id, capacity: node.capacity, label: taskLabel(program, node),
   }));
-  const index = workers.length && program.resources
-    ? createHash("sha256").update(key).digest().readUInt32BE(0) % workers.length
-    : 0;
-  const label = workers[index]?.label ?? null;
+  let selectedIndex = 0;
+  if (workers.length && program.resources) {
+    const best = matches[0];
+    const bestNear = isNear(best);
+    const bestHasFree = freeSlots(best) > 0;
+    const bestDuration = durationByNode[best.id];
+    const topIndices: number[] = [];
+    for (let i = 0; i < matches.length; i += 1) {
+      const node = matches[i];
+      if (isNear(node) !== bestNear) break;
+      if ((freeSlots(node) > 0) !== bestHasFree) break;
+      // 若最优节点有历史耗时，显著慢于它的节点（> 1.5 倍）不进入同一优选层
+      const d = durationByNode[node.id];
+      if (bestDuration && d && d > bestDuration * 1.5) continue;
+      topIndices.push(i);
+    }
+    const pick = createHash("sha256").update(key).digest().readUInt32BE(0) % topIndices.length;
+    selectedIndex = topIndices[pick] ?? 0;
+  }
+  const label = workers[selectedIndex]?.label ?? null;
   const same = matches.filter((_, i) => workers[i]?.label === label);
   const busy = same.filter(isBusy).length;
   return {
@@ -85,10 +107,33 @@ export function planPlacement(program: Program, nodes: Node[], key: string, dura
     claimable: same.length,
     busy,
     workers,
+    nearMatched: matches.filter(isNear).length,
     reason: label ? null : explain(program, nodes),
     note: label && busy === same.length ? `同规格 ${busy} 台在线，都在满载，任务会排队等它们空下来。` : null,
     estimateMs: null as number | null,
   };
+}
+
+/** 按程序名统计各节点最近已完成任务的平均耗时（毫秒）。 */
+export function averageDurationByNode(
+  records: { program?: string; node?: string; durationMs?: number; state?: string; verified?: boolean }[],
+  programName: string,
+): Record<string, number> {
+  const sums = new Map<string, { total: number; count: number }>();
+  for (const row of records) {
+    if (row.program !== programName || !row.node) continue;
+    if (typeof row.durationMs !== "number" || !Number.isFinite(row.durationMs) || row.durationMs <= 0) continue;
+    if (row.state && row.state !== "succeeded") continue;
+    const acc = sums.get(row.node) ?? { total: 0, count: 0 };
+    acc.total += row.durationMs;
+    acc.count += 1;
+    sums.set(row.node, acc);
+  }
+  const out: Record<string, number> = {};
+  for (const [nodeId, acc] of sums) {
+    out[nodeId] = Math.round(acc.total / acc.count);
+  }
+  return out;
 }
 
 function isBusy(node: Node): boolean {

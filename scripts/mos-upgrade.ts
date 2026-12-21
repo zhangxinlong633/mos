@@ -15,9 +15,8 @@ const token = env.STARDUST_TOKEN ?? "";
 
 async function drain(on: boolean) {
   const res = await mosFetch(env, `${serviceOrigin(env, "stardust")}/v1/workers/${encodeURIComponent(id)}/drain`, {
-    method: "POST",
-    headers: { authorization: `Bearer ${token}`, "content-type": "application/json" },
-    body: JSON.stringify({ drain: on }),
+    method: on ? "POST" : "DELETE",
+    headers: { authorization: `Bearer ${token}` },
   });
   if (!res.ok) throw new Error(await res.text());
 }

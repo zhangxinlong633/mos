@@ -17,7 +17,9 @@ import { createHash, randomBytes } from "node:crypto";
 import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { arch, hostname, platform } from "node:os";
 import { resolve } from "node:path";
-import { getNodeCredential, getRecord, openClient, putNodeCredential, putRecord, revokeNode } from "../src/client.ts";
+import { getNodeCredential, getRecord, listWorkers, openClient, putNodeCredential, putRecord, revokeNode, s3dfsHealth, serviceOrigin } from "../src/client.ts";
+import { mosFetch } from "../src/tls-fetch.ts";
+import { safeRetireNode } from "../src/retire.ts";
 import { issueMemberTls } from "../src/enroll.ts";
 import { systemNamespace } from "../src/namespace.ts";
 import { caCertificate, loadOrCreateTlsKey, memberTlsHosts, readText, spkiBase64, tlsCertKey, tlsDays, tlsEnabled, tlsFiles, tlsNeedsRenewal, TLS_CA_KEY } from "../src/node-tls.ts";
@@ -367,7 +369,7 @@ async function watch(seconds: number): Promise<void> {
 }
 
 try {
-  const opsCommands = new Set(["approve", "drain", "activate", "retire", "capacity", "renew"]);
+  const opsCommands = new Set(["approve", "drain", "activate", "retire", "safe-retire", "capacity", "renew"]);
   if (opsCommands.has(command)) {
     await requireGrant(env, {
       subject: env.MOS_CALLER?.trim() || actor,
@@ -399,12 +401,64 @@ try {
     console.log(`MOS_JOIN_TOKEN=${token}`);
   } else if (command === "ca") {
     ca();
+  } else if (command === "safe-retire") {
+    const id = args.find((a) => !a.startsWith("-"));
+    if (!id) throw new Error("用法：mos-member safe-retire <编号> [--force]");
+    const force = args.includes("--force");
+    const token = env.STARDUST_TOKEN ?? "";
+    const report = await safeRetireNode(
+      id,
+      {
+        drainWorker: async (nodeId) => {
+          const res = await mosFetch(env, `${serviceOrigin(env, "stardust")}/v1/workers/${encodeURIComponent(nodeId)}/drain`, {
+            method: "POST",
+            headers: { authorization: `Bearer ${token}`, "content-type": "application/json" },
+            body: JSON.stringify({ drain: true }),
+          });
+          if (!res.ok) throw new Error(await res.text());
+        },
+        markDraining: async (nodeId) => {
+          const change = await changeMember(store, nodeId, (cur) => decideStatus(cur, nodeId, "draining"));
+          await auditMemberChange(env, { actor, node: self, action: "member.drain", change });
+        },
+        activeJobs: async (nodeId) => {
+          const workers = await listWorkers(env);
+          return workers.find((w) => w.id === nodeId)?.active ?? 0;
+        },
+        checkStorageHealth: async () => {
+          const health = await s3dfsHealth(env);
+          return { ok: health.ok, reason: health.ok ? undefined : "s3dfs 存储未就绪或存在副本告警" };
+        },
+        revokeCredential: async (nodeId) => {
+          if (!authOn) return;
+          const at = Date.now();
+          await revokeNode(env, nodeId, at);
+          await auditMemberEvent(env, { actor, node: self, action: "member.revoke", id: nodeId, detail: { revokedAt: new Date(at).toISOString() } });
+        },
+        markRetired: async (nodeId) => {
+          const change = await changeMember(store, nodeId, (cur) => decideStatus(cur, nodeId, "retired"));
+          await auditMemberChange(env, { actor, node: self, action: "member.retire", change });
+        },
+        saveProgress: async (r) => {
+          await putRecord(env, systemNamespace(env), `retire/${id}`, JSON.stringify(r));
+        },
+      },
+      { force },
+    );
+    for (const s of report.steps) {
+      console.log(`[${s.ok ? "OK" : "BLOCK"}] ${s.step}: ${s.detail ?? ""}`);
+    }
+    if (!report.completed) {
+      console.error(report.blockedReason ?? "安全退役未完成。");
+      process.exit(2);
+    }
+    console.log(`${id} 安全退役完成。`);
   } else if (command in STATUS_COMMANDS) {
     await setStatus(args[0], STATUS_COMMANDS[command]);
   } else if (command === "watch") {
     await watch(Number(args[0] ?? 2));
   } else {
-    throw new Error(`不认识的命令 ${command}。可用：list、join、credential、approve、drain、activate、retire、capacity、labels、renew、ca、join-token、watch`);
+    throw new Error(`不认识的命令 ${command}。可用：list、join、credential、approve、drain、activate、retire、safe-retire、capacity、labels、renew、ca、join-token、watch`);
   }
 } catch (err) {
   console.error(err instanceof Error ? err.message : String(err));

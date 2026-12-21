@@ -40,6 +40,8 @@ import {
   type ChatMessage,
   type SessionRecord,
 } from "../src/neo-workbench/session.ts";
+import { recordAiDecision } from "../src/ai-session.ts";
+import { localNodeId } from "../src/node-identity.ts";
 import { findCommand, SLASH_COMMANDS, type ParsedSlash } from "../src/neo-workbench/commands.ts";
 import { modelReady, pickModelConfig, redactModel, type ModelConfig } from "../src/neo-workbench/model.ts";
 import { hostArch } from "../src/place.ts";
@@ -179,6 +181,15 @@ async function saveMessage(
   await putRecord(ctx.env, ctx.namespace, messageKey(session.id, session.messages), JSON.stringify(message));
   const next = appendMessage(session, message, opts);
   await putRecord(ctx.env, ctx.namespace, sessionKey(session.id), JSON.stringify(next));
+  if (message.role === "assistant" && message.tools?.length) {
+    await recordAiDecision(ctx.env, ctx.namespace, session.id, {
+      at: message.at,
+      node: localNodeId(ctx.env),
+      actor: "neo",
+      kind: message.tools.some((t) => t.includes("submit") || t.includes("operate")) ? "submit" : "note",
+      summary: message.text.slice(0, 160),
+    }).catch(() => {});
+  }
   return next;
 }
 

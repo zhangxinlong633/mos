@@ -13,6 +13,9 @@ describe("授权角色", () => {
 
   test("操作对应最低角色", () => {
     expect(roleForOp("list")).toBe("read");
+    expect(roleForOp("wait")).toBe("read");
+    expect(roleForOp("result")).toBe("read");
+    expect(roleForOp("log")).toBe("read");
     expect(roleForOp("submit")).toBe("submit");
     expect(roleForOp("file")).toBe("submit");
     expect(roleForOp("verify")).toBe("ops");

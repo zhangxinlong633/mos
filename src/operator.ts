@@ -6,8 +6,11 @@ import { readFile } from "node:fs/promises";
 import {
   cancelTask,
   getFile,
+  getFileBytes,
   getRecord,
   getTask,
+  getTaskLog,
+  getTaskResult,
   listWorkers,
   listTasks,
   putFile,
@@ -35,7 +38,12 @@ import {
   type Node,
   type Program,
 } from "./place.ts";
-import { acceptsCapacityLabel, capToApproved, nodeFromWorker, planPlacement, taskLabel, type WorkerHeartbeat } from "./task-placement.ts";
+import { acceptsCapacityLabel, averageDurationByNode, capToApproved, nodeFromWorker, planPlacement, taskLabel, type WorkerHeartbeat } from "./task-placement.ts";
+import { newGangId, planGangPlacement, rollbackGangSubmissions } from "./gang.ts";
+import { orderByFairShare } from "./fair-share.ts";
+import { executePreemption, pickPreemptVictims } from "./preempt.ts";
+import { validateAiContract } from "./ai-contract.ts";
+import { recordAiDecision, resumeAiSession } from "./ai-session.ts";
 import { memberStore } from "./member-store.ts";
 import { authzEnabled, GrantDenied, requireAuthzStorage, requireGrant, roleForOp } from "./grant.ts";
 import { quotaExceeded, readQuota } from "./quota.ts";
@@ -75,6 +83,8 @@ export type OperateRequest = {
   idempotencyKey?: string;
   wait?: boolean;
   waitSec?: number;
+  /** result / log 最多返回多少字节，默认 32 KiB。 */
+  maxBytes?: number;
   count?: number;
   jobs?: unknown;
   /** 驾驶台：无 url 也挂浏览器入口页。 */
@@ -87,9 +97,17 @@ export type OperateRequest = {
   rerunOf?: string;
   graceSec?: number;
   gang?: boolean;
+  gangId?: string;
+  gangIndex?: number;
+  gangSize?: number;
   reserveSec?: number;
   intervalSec?: number;
   cronId?: string;
+  key?: string;
+  bucket?: string;
+  sessionId?: string;
+  summary?: string;
+  decisionKind?: "submit" | "confirm" | "note";
 };
 
 export type AuditInput = {
@@ -423,6 +441,59 @@ export function createOperator(opts: {
     return redactSecrets(text, secrets.filter((item): item is string => Boolean(item)));
   }
 
+  function checkTaskNamespace(job: unknown): void {
+    const jobNs = (job as { job?: { namespace?: string | null } })?.job?.namespace;
+    if (jobNs && jobNs !== namespace) throw new GrantDenied(`任务不在命名空间 ${namespace}。`);
+  }
+
+  /** 等已有任务进入终态；成功时顺手核实，结果和阶段都回给调用方。 */
+  async function runWait(req: OperateRequest): Promise<string> {
+    if (!req.id) throw new Error("wait 需要 id。");
+    const record = await readTaskRecord(req.id);
+    if (!record) throw new Error(`没有任务记录 ${req.id}`);
+    const waitSec = req.waitSec ?? 10;
+    if (!Number.isInteger(waitSec) || waitSec < 1 || waitSec > 3600) {
+      throw new Error("waitSec 必须是 1 到 3600 之间的整数。");
+    }
+    checkTaskNamespace(await getTask(env, req.id));
+    const job = await waitTask(env, req.id, waitSec * 4);
+    // 即使等待超时，也把已看到的 queued/running 写回，避免返回过时的 scheduled。
+    const settled = await settleTask(record, job);
+    return JSON.stringify({
+      id: req.id,
+      state: inferState(settled),
+      verified: isVerified(settled),
+      ...(job.waitTimedOut ? { waitTimedOut: true } : {}),
+      ...(settled.verifyReasons?.length ? { verifyReasons: settled.verifyReasons } : {}),
+      ...(settled.stages ? { stages: settled.stages } : {}),
+    }, null, 2);
+  }
+
+  /** 读回任务结果或日志正文，给工具调用限一个稳定的小窗口。 */
+  async function runJobText(req: OperateRequest, kind: "log" | "result"): Promise<string> {
+    if (!req.id) throw new Error(`${kind} 需要 id。`);
+    const record = await readTaskRecord(req.id);
+    if (!record) throw new Error(`没有任务记录 ${req.id}`);
+    checkTaskNamespace(await getTask(env, req.id));
+    const text = kind === "log" ? await getTaskLog(env, req.id) : await getTaskResult(env, req.id);
+    const requested = req.maxBytes ?? 32 * 1024;
+    if (!Number.isFinite(requested)) throw new Error("maxBytes 要是数字。");
+    const limit = Math.max(1024, Math.min(256 * 1024, Math.trunc(requested)));
+    const bytes = Buffer.from(text, "utf8");
+    let end = limit;
+    while (end > 0 && (bytes[end]! & 0xc0) === 0x80) end -= 1;
+    const clipped = bytes.length > limit ? bytes.subarray(0, end).toString("utf8") : text;
+    return JSON.stringify({
+      id: req.id,
+      kind,
+      state: inferState(record),
+      verified: isVerified(record),
+      bytes: bytes.length,
+      text: clipped,
+      truncated: bytes.length > limit,
+    }, null, 2);
+  }
+
   /**
    * 补核：对停在 verifying 的记录重新看结果与业务文件。
    * 用于核实规则变化或结果对象晚到的情况。
@@ -485,9 +556,7 @@ export function createOperator(opts: {
     if (!req.program) throw new Error("需要 program，指向一份程序清单。");
     const program = await (batch?.program ?? readProgram)(path.resolve(root, req.program));
     if (!program.command?.length) throw new Error("这份清单没有 command，当前入口只把命令交给分布式任务处理。");
-    if (program.allowNamespace && program.allowNamespace !== namespace) {
-      throw new Error(`这份程序只允许命名空间 ${program.allowNamespace}，当前是 ${namespace}。`);
-    }
+    validateAiContract(program, namespace);
     const inputs = parseRefs(req.inputs, "inputs");
     const files = parseRefs(req.files, "files");
     requireAuthzStorage(env, files);
@@ -536,11 +605,24 @@ export function createOperator(opts: {
       }
       const nodes = await knownNodes(program, !!batch || preview || program.resources !== undefined, batch?.workers);
       const nearBlocks: string[] = [];
-      if (inputs[0]) {
-        const replicas = await locateFile(env, inputs[0].bucket, inputs[0].key, namespace).catch(() => []);
-        nearBlocks.push(...replicas.map((row) => row.nodeId));
+      for (const ref of inputs) {
+        const replicas = await locateFile(env, ref.bucket, ref.key, namespace).catch(() => []);
+        for (const row of replicas) {
+          if (row.nodeId && !nearBlocks.includes(row.nodeId)) nearBlocks.push(row.nodeId);
+        }
       }
-      const plan = planPlacement(program, nodes, idempotencyKey, {}, nearBlocks);
+      let durationByNode: Record<string, number> = {};
+      if (!batch && nodes.length > 1) {
+        const recentKeys = await scanRecordKeys(env, namespace, "task/", 200).catch(() => [] as string[]);
+        const recentRows: TaskRecord[] = [];
+        for (const key of recentKeys.slice(-40)) {
+          const raw = await getRecord(env, namespace, key).catch(() => null);
+          if (!raw) continue;
+          try { recentRows.push(JSON.parse(raw) as TaskRecord); } catch {}
+        }
+        durationByNode = averageDurationByNode(recentRows, program.name);
+      }
+      const plan = planPlacement(program, nodes, idempotencyKey, durationByNode, nearBlocks);
       if (preview) {
         const count = req.count ?? 1;
         if (!Number.isSafeInteger(count) || count < 1) throw new Error("count 必须是正整数。");
@@ -635,6 +717,7 @@ export function createOperator(opts: {
         ...(program.resources?.cpu ? { MOS_CPU: String(program.resources.cpu) } : {}),
         ...(program.resources?.gpu ? { MOS_GPU: String(program.resources.gpu) } : {}),
         ...(req.graceSec ? { MOS_GRACE_SEC: String(req.graceSec) } : {}),
+        ...(req.gangId ? { MOS_GANG_ID: req.gangId, MOS_GANG_INDEX: String(req.gangIndex ?? 0), MOS_GANG_SIZE: String(req.gangSize ?? 1) } : {}),
       },
       ...(label ? { label } : {}),
       timeoutSec: program.timeoutSec,
@@ -667,6 +750,12 @@ export function createOperator(opts: {
       caller: who(),
       traceId,
       rerunOf: req.rerunOf,
+      programPath: req.program,
+      label: submitted.job?.label ?? (label || undefined),
+      priority: program.priority,
+      gangId: req.gangId,
+      gangIndex: req.gangIndex,
+      gangSize: req.gangSize,
       secrets: program.secrets,
       resources: program.resources,
       waiting: (program.waitPolicy ?? "fail") === "wait",
@@ -699,7 +788,56 @@ export function createOperator(opts: {
 
     const shouldWait = !batch && (req.wait === true || files.length > 0);
     if (shouldWait && !alreadySettled) {
-      const done = await waitTask(env, jobId, (req.waitSec ?? 10) * 4);
+      let done: JobProgress;
+      const totalWaitSec = req.waitSec ?? 10;
+      const preemptAfterSec = program.preemptAfterSec;
+      if (preemptAfterSec && preemptAfterSec > 0 && preemptAfterSec < totalWaitSec) {
+        done = await waitTask(env, jobId, preemptAfterSec * 4);
+        if (done.waitTimedOut && done.status === "queued") {
+          const allKeys = await scanRecordKeys(env, namespace, "task/", 200).catch(() => [] as string[]);
+          const runningRecords: TaskRecord[] = [];
+          for (const key of allKeys) {
+            const raw = await getRecord(env, namespace, key).catch(() => null);
+            if (!raw) continue;
+            try { runningRecords.push(JSON.parse(raw) as TaskRecord); } catch {}
+          }
+          const victims = pickPreemptVictims(
+            { jobId, namespace, priority: program.priority, label: submitted.job?.label ?? (label || undefined) },
+            runningRecords,
+            1,
+          );
+          if (victims.length > 0) {
+            await executePreemption(
+              {
+                cancel: async (id) => { await cancelTask(env, id); },
+                saveRecord: async (rec) => { await saveTaskRecord(rec); },
+                requeue: async (victim) => {
+                  if (!victim.programPath) return null;
+                  const res = await runSubmit({
+                    op: "submit",
+                    program: victim.programPath,
+                    inputs: victim.inputs,
+                    files: victim.files,
+                    rerunOf: victim.id,
+                    idempotencyKey: `preempt-${victim.id}-${(victim.preemptedCount ?? 0) + 1}`,
+                  });
+                  return "job" in res ? (res.job?.id ?? null) : null;
+                },
+                audit: writeAudit,
+              },
+              {
+                incoming: { jobId, namespace, priority: program.priority, label: submitted.job?.label ?? (label || undefined) },
+                victims,
+                graceSec: req.graceSec,
+              },
+            );
+          }
+          const remainSec = Math.max(1, totalWaitSec - preemptAfterSec);
+          done = await waitTask(env, jobId, remainSec * 4);
+        }
+      } else {
+        done = await waitTask(env, jobId, totalWaitSec * 4);
+      }
       record = await settleTask(await readTaskRecord(jobId) ?? record, done);
       if (submitted.job) submitted.job.status = done.status;
       if (done.waitTimedOut && !isTerminal(inferState(record))) {
@@ -737,17 +875,23 @@ export function createOperator(opts: {
 
   async function runSubmitBatch(req: OperateRequest) {
     const jobs = parseBatchJobs(req.jobs);
+    let gangId: string | undefined;
     if (req.gang) {
       const workers = await sharedWorkers();
-      const nodes = workers.map((worker) => nodeFromWorker(worker)).filter((node): node is Node => Boolean(node));
-      let need = 0;
+      const approved = await approvedCapacity();
+      const nodes = workers
+        .map((worker) => nodeFromWorker(worker))
+        .filter((node): node is Node => Boolean(node))
+        .map((node) => capToApproved(node, approved.get(node.id)));
+      const gangPrograms: Program[] = [];
       for (const job of jobs) {
-        const program = await readProgram(path.resolve(root, job.program ?? ""));
-        const plan = planPlacement(program, nodes, job.idempotencyKey ?? program.name);
-        if (!plan.label) throw new Error(`成组调度：${plan.reason ?? "没有对得上的机器"}，一件都不开跑。`);
-        need += 1;
-        if (plan.claimable < need) throw new Error(`成组调度：同规格只有 ${plan.claimable} 台，这一组要 ${need} 件，一件都不开跑。`);
+        gangPrograms.push(await readProgram(path.resolve(root, job.program ?? "")));
       }
+      const gangPlan = planGangPlacement(gangPrograms, nodes);
+      if (!gangPlan.ok) {
+        throw new Error(gangPlan.reason);
+      }
+      gangId = newGangId();
     }
     const programs = new Map<string, Promise<Program>>();
     let storage: Promise<void> | undefined;
@@ -764,9 +908,29 @@ export function createOperator(opts: {
       storage: () => storage ??= requireStorage(),
       identity: () => identity ??= publishLocalIdentity(),
     };
-    const results = await mapBatch(jobs, async (job) => {
+    let orderedJobs = jobs.map((job, index) => ({ job, index }));
+    if (!gangId && jobs.some((j) => j.namespace && j.namespace !== namespace)) {
+      const fairInputs = await Promise.all(orderedJobs.map(async ({ job, index }) => {
+        const prog = job.program ? await batch.program(path.resolve(root, job.program)).catch(() => null) : null;
+        return {
+          namespace: job.namespace ?? namespace,
+          resources: prog?.resources,
+          payload: { job, index },
+        };
+      }));
+      const usageByNs: Record<string, number> = {};
+      for (const ns of new Set(fairInputs.map((i) => i.namespace))) {
+        const u = await namespaceUsage(env, ns).catch(() => null);
+        if (u) usageByNs[ns] = u.cpuHours + u.gpuHours * 4;
+      }
+      orderedJobs = orderByFairShare(fairInputs, usageByNs).map((item) => item.payload);
+    }
+    const results = await mapBatch(orderedJobs, async ({ job, index }) => {
       try {
-        const result = await runSubmit(job, false, batch);
+        const reqWithGang: OperateRequest = gangId
+          ? { ...job, gangId, gangIndex: index, gangSize: jobs.length }
+          : job;
+        const result = await runSubmit(reqWithGang, false, batch);
         if (!("job" in result) || !result.job?.id) throw new Error("任务服务没有返回任务编号。");
         return { ok: true, idempotencyKey: job.idempotencyKey, jobId: result.job.id, created: result.created };
       } catch (err) {
@@ -779,7 +943,20 @@ export function createOperator(opts: {
       }
     });
     const accepted = results.filter((item) => item.ok).length;
-    return { accepted, failed: results.length - accepted, results };
+    if (gangId && accepted < results.length) {
+      const submittedIds = results.map((item) => item.jobId).filter((id): id is string => Boolean(id));
+      const rolled = await rollbackGangSubmissions(submittedIds, async (id) => {
+        await cancelTask(env, id);
+      });
+      await writeAudit({
+        action: "task.gang.rollback",
+        target: `gang/${gangId}`,
+        ok: rolled.failed.length === 0,
+        detail: { gangId, total: results.length, accepted, cancelled: rolled.cancelled, rollbackFailed: rolled.failed },
+      });
+      return { gangId, accepted: 0, failed: results.length, rolledBack: rolled.cancelled, results };
+    }
+    return { ...(gangId ? { gangId } : {}), accepted, failed: results.length - accepted, results };
   }
 
   async function runFile(req: OperateRequest): Promise<string> {
@@ -810,6 +987,55 @@ export function createOperator(opts: {
       detail: { bytes: body.byteLength },
     });
     return `文件已交接。${key} 已进入分布式 S3DFS 的 ${namespace}。`;
+  }
+
+  async function runReadFile(req: OperateRequest): Promise<string> {
+    const key = req.key?.trim() || (req.path ? path.basename(req.path) : "");
+    if (!key) throw new Error("read-file 需要 key。");
+    const bucket = req.bucket?.trim() || "files";
+    if (bucket !== "files") throw new Error("受约束读回只允许读取 files 桶里的业务文件。");
+    const maxBytes = Math.min(128 * 1024, Math.max(256, req.maxBytes ?? 32 * 1024));
+    const got = await getFileBytes(env, namespace, bucket, key);
+    if (!got) throw new Error(`命名空间 ${namespace} 里没有业务文件 ${bucket}/${key}。`);
+    const totalBytes = got.bytes.byteLength;
+    const truncated = totalBytes > maxBytes;
+    const slice = truncated ? got.bytes.subarray(0, maxBytes) : got.bytes;
+    const text = new TextDecoder().decode(slice);
+    await writeAudit({
+      action: "file.read",
+      target: `${bucket}/${key}`,
+      ok: true,
+      detail: { totalBytes, returnedBytes: slice.byteLength, truncated },
+    });
+    return JSON.stringify({ bucket, key, namespace, bytes: totalBytes, truncated, text }, null, 2);
+  }
+
+  async function runAiDecision(req: OperateRequest): Promise<string> {
+    const sessionId = req.sessionId?.trim() || "default";
+    const summary = req.summary?.trim();
+    if (!summary) throw new Error("ai-decision 需要 summary。");
+    const saved = await recordAiDecision(env, namespace, sessionId, {
+      at: Date.now(),
+      node: nodeId,
+      actor: who(),
+      kind: req.decisionKind ?? "confirm",
+      summary,
+      ...(req.id ? { jobId: req.id } : {}),
+      ...(req.files?.length ? { files: req.files.map((f) => `${f.bucket}/${f.key}`) } : {}),
+    });
+    await writeAudit({
+      action: "ai.decision",
+      target: `ai/session/${sessionId}`,
+      ok: true,
+      detail: { kind: req.decisionKind ?? "confirm", jobId: req.id },
+    });
+    return JSON.stringify(saved, null, 2);
+  }
+
+  async function runAiResume(req: OperateRequest): Promise<string> {
+    const session = await resumeAiSession(env, namespace, req.sessionId?.trim());
+    if (!session) return JSON.stringify({ found: false, namespace }, null, 2);
+    return JSON.stringify({ found: true, ...session }, null, 2);
   }
 
   async function runCron(req: OperateRequest, listOnly: boolean): Promise<string> {
@@ -853,13 +1079,18 @@ export function createOperator(opts: {
       }
       if (op === "list") return await runList(req);
       if (op === "get") return await runGet(req);
+      if (op === "wait") return await runWait(req);
+      if (op === "log" || op === "result") return await runJobText(req, op);
       if (op === "verify") return await runVerify(req);
       if (op === "delete") return await runDelete(req);
       if (op === "submit" || op === "plan") return JSON.stringify(await runSubmit(req, op === "plan"), null, 2);
       if (op === "submit-batch") return JSON.stringify(await runSubmitBatch(req), null, 2);
       if (op === "file") return await runFile(req);
+      if (op === "read-file") return await runReadFile(req);
+      if (op === "ai-decision") return await runAiDecision(req);
+      if (op === "ai-resume") return await runAiResume(req);
       if (op === "cron" || op === "cron-list") return await runCron(req, op === "cron-list");
-      throw new Error("op 只能是 plan、submit、submit-batch、get、verify、list、delete、file、cron、cron-list。");
+      throw new Error("op 只能是 plan、submit、submit-batch、get、wait、result、log、verify、list、delete、file、read-file、ai-decision、ai-resume、cron、cron-list。");
     });
   }
 

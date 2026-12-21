@@ -36,6 +36,7 @@ async function cluster(size = 20) {
     finishedAt: null as string | null,
     updatedAt: null as string | null,
   };
+  const jobResult = "任务结果正文".repeat(200);
   const failedSubmissions = new Set<string>();
   const failedRecords = new Set<string>();
   const hold = { submit: undefined as { entered: () => void; pause: Promise<void> } | undefined };
@@ -67,6 +68,8 @@ async function cluster(size = 20) {
         existing.set(input.idempotencyKey, spec);
         return Response.json({ created: !previous, job: { id: job.id, status: "queued", ...spec } });
       }
+      if (url.pathname === "/v1/jobs/j/log") return Response.json({ text: "任务日志：最后一行" });
+      if (url.pathname === "/v1/jobs/j/result") return Response.json({ text: jobResult });
       if (url.pathname.startsWith("/v1/jobs/")) {
         metrics.jobReads++;
         return Response.json({ job });
@@ -354,4 +357,36 @@ test("失败任务也留下能定位慢阶段的耗时", async () => {
   const record = c.records.get("task/j");
   expect(record?.stages).toMatchObject({ queueMs: 2000, claimMs: 500, runMs: 2500, uploadMs: 3000 });
   expect(record?.stages?.verifyMs).toBeUndefined();
+});
+
+test("Neo 可以等待已有任务并读回结果与日志，不需要直接访问 stardust", async () => {
+  await using c = await cluster();
+  c.records.set("task/j", buildTaskRecord({
+    id: "j", namespace: "test", program: "work", outputs: jobOutputKeys("test", "j"),
+  }));
+  Object.assign(c.job, {
+    status: "succeeded",
+    exitCode: 0,
+    createdAt: "2026-01-01T00:00:00.000Z",
+    claimedAt: "2026-01-01T00:00:02.000Z",
+    executionStartedAt: "2026-01-01T00:00:02.500Z",
+    executionFinishedAt: "2026-01-01T00:00:05.000Z",
+    finishedAt: "2026-01-01T00:00:08.000Z",
+    updatedAt: "2026-01-01T00:00:08.000Z",
+  });
+  const waited = await c.operate({ op: "wait", id: "j", waitSec: 1 });
+  expect(waited).toMatchObject({ id: "j", state: "succeeded", verified: true });
+  expect((await c.operate({ op: "result", id: "j" })).text.startsWith("任务结果正文")).toBe(true);
+  expect((await c.operate({ op: "log", id: "j", maxBytes: 1024 })).text).toBe("任务日志：最后一行");
+});
+
+test("读任务正文超过上限时截断并写明原大小", async () => {
+  await using c = await cluster();
+  c.records.set("task/j", buildTaskRecord({
+    id: "j", namespace: "test", program: "work", outputs: jobOutputKeys("test", "j"),
+  }));
+  const result = await c.operate({ op: "result", id: "j", maxBytes: 1 });
+  expect(result.bytes).toBeGreaterThan(1024);
+  expect(result.truncated).toBe(true);
+  expect(Buffer.byteLength(result.text, "utf8")).toBeLessThanOrEqual(1024);
 });
