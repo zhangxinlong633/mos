@@ -128,6 +128,24 @@ export function evaluatePreflight(input: PreflightInput): PreflightReport {
     loginOn ? "已开启" : "未开启",
   );
 
+  const gatewayToken = Boolean(input.env.MOS_GATEWAY_TOKEN?.trim());
+  push(
+    "gateway-token",
+    gatewayToken ? "ok" : prod ? "blocker" : "warn",
+    "网关令牌 (MOS_GATEWAY_TOKEN)",
+    gatewayToken ? "已配置" : "未配置（网关不校验调用方，请求头 x-mos-caller 可被任意声明）",
+  );
+
+  const weakToken = ["local", "changeme", "test"].includes(input.env.STARDUST_TOKEN?.trim() ?? "");
+  if (hasToken && weakToken) {
+    push("stardust-token-weak", prod ? "blocker" : "warn", "STARDUST_TOKEN 强度", "仍是默认值，生产要换成随机长令牌");
+  }
+
+  const cors = input.env.MOS_CORS_ORIGINS?.split(",").map((s) => s.trim());
+  if (cors?.includes("*")) {
+    push("cors", prod ? "blocker" : "warn", "网关跨域 (MOS_CORS_ORIGINS)", "对任意来源放开");
+  }
+
   if (input.auditBroken) {
     push("audit-chain", "blocker", "审计摘要链", "检测到断链或篡改");
   }

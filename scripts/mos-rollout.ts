@@ -1,7 +1,10 @@
 /**
- * 滚动升级编排：按成员表逐台推进状态机（排空 → 等空闲 → 升级自检 → 恢复领取），
+ * 滚动升级编排：按成员表逐台推进状态机（排空 → 等空闲 → 升级 → 自检 → 恢复领取），
  * 支持通过各节点网关 /api/rollout/node 远程编排，任一台失败立即熔断后续节点并执行回滚。
- * 用法：bun scripts/mos-rollout.ts [--status] [--local-only]
+ * 升级和回滚的实际动作在 scripts/mos-node-upgrade.sh：切 git 引用、更新子模块、install、重启本机四分部。
+ * 用法：bun scripts/mos-rollout.ts --ref <git 引用> [--local-only]
+ *       bun scripts/mos-rollout.ts --status
+ *       不带 --ref 时只做排空、自检、恢复（不换代码）。
  */
 import { spawnSync } from "node:child_process";
 import { getRecord, listWorkers, openClient, putRecord, serviceOrigin } from "../src/client.ts";
@@ -19,6 +22,18 @@ const self = localNodeId(env);
 const token = env.STARDUST_TOKEN ?? "";
 const gatewayToken = env.MOS_GATEWAY_TOKEN?.trim() ?? "";
 const gatewayPort = env.CLIENT_PORT ?? "9780";
+const refIdx = process.argv.indexOf("--ref");
+const targetRef = refIdx >= 0 ? (process.argv[refIdx + 1] ?? "").trim() : "";
+if (refIdx >= 0 && !/^[A-Za-z0-9._/-]{1,200}$/.test(targetRef)) {
+  console.error("--ref 需要合法的 git 引用");
+  process.exit(2);
+}
+const upgradedNodes = new Set<string>();
+
+function runLocalUpgrade(args: string[]): void {
+  const res = spawnSync("sh", ["scripts/mos-node-upgrade.sh", ...args], { cwd: root, encoding: "utf8", stdio: ["ignore", "inherit", "inherit"] });
+  if (res.status !== 0) throw new Error(`本机 ${args[0]} 失败（退出码 ${res.status}）`);
+}
 
 if (process.argv.includes("--status")) {
   const raw = await getRecord(env, sys, "rollout/current");
@@ -57,17 +72,29 @@ function remoteGatewayOrigin(nodeId: string): string | null {
   return `${mosScheme(env)}://${host}:${gatewayPort}`;
 }
 
-async function callRemote(nodeId: string, action: string) {
+async function callRemote(nodeId: string, action: string, extra: Record<string, unknown> = {}) {
   const origin = remoteGatewayOrigin(nodeId);
   if (!origin) throw new Error(`节点 ${nodeId} 没有可用的跨机网关地址`);
-  const res = await mosFetch(env, `${origin}/api/rollout/node`, {
-    method: "POST",
-    headers: {
-      "content-type": "application/json",
-      ...(gatewayToken ? { authorization: `Bearer ${gatewayToken}` } : {}),
-    },
-    body: JSON.stringify({ nodeId, action }),
-  });
+  // 升级后远端网关会重启：连不上时最多等 90 秒再报错。
+  let res: Response | null = null;
+  let lastErr: unknown = null;
+  for (let i = 0; i < 45 && !res; i += 1) {
+    try {
+      res = await mosFetch(env, `${origin}/api/rollout/node`, {
+        method: "POST",
+        headers: {
+          "content-type": "application/json",
+          ...(gatewayToken ? { authorization: `Bearer ${gatewayToken}` } : {}),
+          ...(token ? { "x-mos-node-token": token } : {}),
+        },
+        body: JSON.stringify({ nodeId, action, ...extra }),
+      });
+    } catch (err) {
+      lastErr = err;
+      await Bun.sleep(2000);
+    }
+  }
+  if (!res) throw new Error(`连不上节点 ${nodeId} 的网关：${lastErr instanceof Error ? lastErr.message : String(lastErr)}`);
   const data = await res.json().catch(() => ({})) as { ok?: boolean; active?: number; error?: string };
   if (!res.ok || data.ok === false) {
     throw new Error(data.error || `远端节点 ${nodeId} 执行 ${action} 失败（HTTP ${res.status}）`);
@@ -89,6 +116,8 @@ async function setDrain(nodeId: string, on: boolean) {
 
 const planId = `rollout-${Date.now().toString(36)}`;
 const plan = createRolloutPlan(planId, self, ordered);
+if (!targetRef) console.log("未指定 --ref：只做排空、自检、恢复，不换代码。");
+else console.log(`目标版本 ${targetRef}，顺序：${ordered.join(" → ")}`);
 
 const result = await executeRollout(plan, {
   hooks: {
@@ -107,7 +136,13 @@ const result = await executeRollout(plan, {
       }
       throw new Error(`等待节点 ${id} 空闲超时`);
     },
-    upgrade: async () => {},
+    upgrade: async (id) => {
+      if (!targetRef) return;
+      // 先记下：升级脚本开头就写入上一版，中途失败也要回滚。
+      upgradedNodes.add(id);
+      if (id === self) runLocalUpgrade(["upgrade", targetRef]);
+      else await callRemote(id, "upgrade", { ref: targetRef });
+    },
     verify: async (id) => {
       if (id !== self) {
         const res = await callRemote(id, "verify").catch(() => null);
@@ -117,8 +152,11 @@ const result = await executeRollout(plan, {
       return check.status === 0;
     },
     rollback: async (id) => {
-      if (id !== self) await callRemote(id, "rollback").catch(() => {});
-      console.error(`节点 ${id} 自检失败，已触发熔断回滚保护。`);
+      console.error(`节点 ${id} 升级或自检失败，熔断。`);
+      if (!upgradedNodes.has(id)) return;
+      if (id === self) runLocalUpgrade(["rollback"]);
+      else await callRemote(id, "rollback");
+      console.error(`节点 ${id} 已回滚到上一版。`);
     },
   },
   savePlan: async (p) => {

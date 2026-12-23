@@ -3,6 +3,7 @@
  * 用法：bun scripts/mos-preflight.ts [--prod] [--json]
  */
 import { listWorkers, openClient, s3dfsHealth, serviceOrigin } from "../src/client.ts";
+import { certDaysLeft } from "../src/alert-state.ts";
 import { memberStore } from "../src/member-store.ts";
 import { pullMemberTable } from "../src/membership.ts";
 import { evaluatePreflight } from "../src/preflight.ts";
@@ -44,6 +45,7 @@ const report = evaluatePreflight({
   aliveWorkers: aliveMos.length,
   maxSkewMs,
   memberCount: activeMembers,
+  tlsDaysLeft: env.MOS_TLS === "1" ? certDaysLeft(env.MOS_TLS_CERT) : undefined,
 });
 
 if (asJson) {

@@ -286,6 +286,21 @@ describe("网关按调用方授权", () => {
       const body = await denied.json() as { error?: string };
       expect(body.error ?? "").toMatch(/reader/);
       expect(c.jobs.size).toBe(0);
+
+      // 代理不能变成控制面跳板：任务 API 端口被拒；只读以下的调用方连代理也要授权。
+      const proxied = await fetch(`http://127.0.0.1:${port}/proxy/http/9740/v1/jobs`, {
+        headers: { "x-mos-caller": "reader" },
+      });
+      expect(proxied.status).toBe(403);
+      const stranger = await fetch(`http://127.0.0.1:${port}/proxy/http/5901/`, {
+        headers: { "x-mos-caller": "stranger" },
+      });
+      expect(stranger.status).toBe(403);
+      // 加固后不再对任意来源发 CORS
+      expect(proxied.headers.get("access-control-allow-origin")).toBeNull();
+      // 审计接口按请求主体核对：只读读不到
+      const audit = await fetch(`http://127.0.0.1:${port}/api/audit`, { headers: { "x-mos-caller": "reader" } });
+      expect(audit.status).toBe(403);
     } finally {
       proc.kill();
       await proc.exited;

@@ -1,5 +1,6 @@
 // Mos 控制台 API 网关（Bun）：聚合四分部，避免浏览器直连 CORS。UI 在 apps/web（Next）。
 import { hostname, loadavg, networkInterfaces } from "node:os";
+import { timingSafeEqual } from "node:crypto";
 import path from "node:path";
 import {
   cancelTask,
@@ -38,6 +39,7 @@ import { capacityOverview } from "../src/capacity.ts";
 import { listWorkers } from "../src/client.ts";
 import { createGatewayLimiter, gatewayCaller } from "../src/gateway-limit.ts";
 import { mosFetch, mosScheme, mosTls } from "../src/tls-fetch.ts";
+import { corsOrigin, proxyTargetAllowed } from "../src/gateway-proxy.ts";
 
 const root = path.resolve(process.env.MOS_ROOT ?? path.join(import.meta.dir, ".."));
 const port = Number(process.env.CLIENT_PORT ?? "9780");
@@ -624,6 +626,30 @@ function requestCaller(req: Request): string {
   return (env.MOS_CALLER || process.env.MOS_CALLER || process.env.MOS_ACTOR || "console").trim();
 }
 
+/** 跨域头按 MOS_CORS_ORIGINS 与是否加固决定，见 src/gateway-proxy.ts。 */
+function withCors(req: Request, res: Response): Response {
+  const origin = corsOrigin(req.headers.get("origin"), env);
+  try {
+    if (origin) {
+      res.headers.set("access-control-allow-origin", origin);
+      if (origin !== "*") res.headers.append("vary", "Origin");
+    } else {
+      res.headers.delete("access-control-allow-origin");
+    }
+  } catch {
+    // 不可改的响应头：保持原样
+  }
+  return res;
+}
+
+/** 节点间调用的共用令牌比对。默认值 local 不算数，免得单机默认配置被当成可信节点。 */
+function nodeTokenMatches(got: string | null, token: string): boolean {
+  if (!got || !token || token === "local") return false;
+  const a = Buffer.from(got);
+  const b = Buffer.from(token);
+  return a.length === b.length && timingSafeEqual(a, b);
+}
+
 function tooBusy(reason: string, retryAfterSec: number): Response {
   const response = json({ error: reason }, 429);
   response.headers.set("retry-after", String(retryAfterSec));
@@ -1073,6 +1099,7 @@ const server = Bun.serve({
   // 一旦叠加就会 502。放宽到 120s，真正的超时由各客户端的 AbortSignal 管。
   idleTimeout: 120,
   async fetch(req, srv) {
+    return withCors(req, await (async (): Promise<Response> => {
     const url = new URL(req.url);
     const reqHost = req.headers.get("host") || `127.0.0.1:${port}`;
 
@@ -1128,11 +1155,13 @@ const server = Bun.serve({
       }
 
       const session = loginEnabled(env) ? readSession(env, sessionFromRequest(req)) : null;
-      if (loginEnabled(env) && !session && url.pathname !== "/api/status") {
+      // 节点之间的滚动升级调用带集群共用的 STARDUST_TOKEN（浏览器拿不到），只对 /api/rollout/node 生效。
+      const nodeCall = url.pathname === "/api/rollout/node" && nodeTokenMatches(req.headers.get("x-mos-node-token"), env.STARDUST_TOKEN ?? "");
+      if (loginEnabled(env) && !session && !nodeCall && url.pathname !== "/api/status") {
         return json({ error: "需要登录" }, 401);
       }
-      const caller = session?.name || requestCaller(req);
-      if (authzEnabled(env) && url.pathname.startsWith("/api/")) {
+      const caller = session?.name || (nodeCall ? "mos-node" : requestCaller(req));
+      if (authzEnabled(env) && !nodeCall && (url.pathname.startsWith("/api/") || url.pathname.startsWith("/proxy/"))) {
         const need: GrantRole = url.pathname === "/api/audit" || url.pathname === "/api/verify" || url.pathname === "/api/rollout/node"
           ? "ops"
           : req.method === "GET" ? "read" : "submit";
@@ -1234,11 +1263,8 @@ const server = Bun.serve({
         return json(await buildStorage());
       }
       if (url.pathname === "/api/audit" && req.method === "GET") {
-        await requireGrant(env, {
-          subject: env.MOS_CALLER || process.env.MOS_CALLER || process.env.MOS_ACTOR || "console",
-          namespace,
-          need: "ops",
-        });
+        // 按本次请求的主体（登录名或调用方）核对，不按网关进程自己的身份。
+        await requireGrant(env, { subject: caller, namespace, need: "ops" });
         return json(await buildAudit(Number(url.searchParams.get("limit") ?? "50") || 50));
       }
       if (url.pathname === "/api/nodes" && req.method === "GET") {
@@ -1254,7 +1280,11 @@ const server = Bun.serve({
         return json(result.body, result.status);
       }
       if (url.pathname === "/api/rollout/node" && req.method === "POST") {
-        const body = await req.json() as { action?: string; nodeId?: string };
+        const body = await req.json() as { action?: string; nodeId?: string; ref?: string };
+        // 这里能排空、换代码、重启：只接受节点令牌，或开了授权且上面已核过运维角色的调用。
+        if (!nodeCall && !authzEnabled(env)) {
+          return json({ ok: false, error: "滚动升级接口需要节点令牌（x-mos-node-token）或开启 MOS_AUTHZ 后的运维角色" }, 403);
+        }
         const targetId = body.nodeId || env.MOS_NODE_ID || env.STARDUST_WORKER_ID || hostname().split(".")[0] || "local";
         const stardustToken = env.STARDUST_TOKEN ?? "";
         if (body.action === "drain" || body.action === "undrain") {
@@ -1279,9 +1309,28 @@ const server = Bun.serve({
             error: check.stderr.toString(),
           }, check.exitCode === 0 ? 200 : 500);
         }
-        if (body.action === "rollback") {
-          await operator.audit({ action: "rollout.node.rollback", target: `node/${targetId}`, ok: true });
-          return json({ ok: true, nodeId: targetId, action: "rollback" });
+        if (body.action === "upgrade" || body.action === "rollback") {
+          const ref = typeof (body as { ref?: unknown }).ref === "string" ? (body as { ref: string }).ref.trim() : "";
+          if (body.action === "upgrade" && !/^[A-Za-z0-9._/-]{1,200}$/.test(ref)) {
+            return json({ ok: false, error: "upgrade 需要合法的 ref" }, 400);
+          }
+          const args = body.action === "upgrade" ? ["upgrade", ref] : ["rollback"];
+          const proc = Bun.spawn(["sh", "scripts/mos-node-upgrade.sh", ...args], { cwd: root, stdout: "pipe", stderr: "pipe" });
+          const [out, err, code] = await Promise.all([
+            new Response(proc.stdout).text(),
+            new Response(proc.stderr).text(),
+            proc.exited,
+          ]);
+          await operator.audit({
+            action: `rollout.node.${body.action}`,
+            target: `node/${targetId}`,
+            ok: code === 0,
+            detail: { ref: ref || undefined, by: caller },
+            ...(code === 0 ? {} : { error: err.trim().slice(-500) }),
+          });
+          // 代码已经换了：由 systemd 托管时回完话就退出，让 Restart=always 用新代码重拉网关。
+          if (code === 0 && process.env.INVOCATION_ID) setTimeout(() => process.exit(0), 1500);
+          return json({ ok: code === 0, nodeId: targetId, action: body.action, output: out.slice(-2000), error: err.slice(-2000) }, code === 0 ? 200 : 500);
         }
         return json({ error: "不支持的 rollout action" }, 400);
       }
@@ -1504,11 +1553,18 @@ const server = Bun.serve({
         const slash = rest.indexOf("/");
         const targetPort = slash < 0 ? rest : rest.slice(0, slash);
         const targetPath = slash < 0 ? "/" : rest.slice(slash);
-        if (!/^\d+$/.test(targetPort)) return json({ error: "端口不合法" }, 400);
-        const target = `${mosScheme(env)}://127.0.0.1:${targetPort}${targetPath}${url.search}`;
-        const upstream = await mosFetch(env, target, { signal: AbortSignal.timeout(5000) });
+        const decision = proxyTargetAllowed(targetPort, env);
+        if (!decision.ok) {
+          await operator.audit({ action: "gateway.proxy", target: `port/${targetPort}`, ok: false, error: decision.reason });
+          return json({ error: decision.reason }, decision.status);
+        }
+        if (req.method !== "GET" && req.method !== "HEAD") return json({ error: "代理只转发 GET" }, 405);
+        if (targetPath.includes("..")) return json({ error: "路径不合法" }, 400);
+        // GUI 入口页是本机明文页。用普通 fetch，不带本机节点证书，免得借网关身份通过双向 TLS。
+        const target = `http://127.0.0.1:${decision.port}${targetPath}${url.search}`;
+        const upstream = await fetch(target, { method: req.method, redirect: "manual", signal: AbortSignal.timeout(5000) });
         const headers = new Headers(upstream.headers);
-        headers.set("access-control-allow-origin", "*");
+        headers.delete("set-cookie");
         return new Response(upstream.body, { status: upstream.status, headers });
       }
       if (req.method === "GET" && (url.pathname === "/" || url.pathname === "")) {
@@ -1524,6 +1580,7 @@ const server = Bun.serve({
     } catch (err) {
       return json({ error: err instanceof Error ? err.message : String(err) }, err instanceof GrantDenied ? 403 : 500);
     }
+    })());
   },
 });
 

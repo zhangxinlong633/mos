@@ -1,0 +1,28 @@
+[Unit]
+Description=Mos 本机四分部（记录库、s3dfs、stardust 工人与 API、组网）
+After=network-online.target time-sync.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=bruce
+Group=bruce
+WorkingDirectory=/home/bruce/matrix-os
+Environment=PATH=/usr/local/bin:/usr/bin:/bin
+# 端口、目录、令牌由 up.sh 自己读 config/system.env 与 config/system.local.env。
+ExecStart=/bin/sh /home/bruce/matrix-os/scripts/mos-stack-run.sh
+# 先只给主脚本发 SIGTERM，让它走 down.sh 依次收；超时后 systemd 再整组强杀。
+KillMode=mixed
+TimeoutStartSec=180
+TimeoutStopSec=45
+Restart=on-failure
+RestartSec=5
+# 反复起不来时停下，别把日志刷满；systemctl reset-failed mos-stack 后再试。
+StartLimitIntervalSec=300
+StartLimitBurst=5
+LimitNOFILE=65536
+StandardOutput=append:/home/bruce/matrix-os/var/log/mos-stack.log
+StandardError=append:/home/bruce/matrix-os/var/log/mos-stack.log
+
+[Install]
+WantedBy=multi-user.target

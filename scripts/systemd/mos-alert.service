@@ -1,0 +1,14 @@
+[Unit]
+Description=Mos 值班告警（每分钟一次）
+After=mos-stack.service
+
+[Service]
+Type=oneshot
+User=bruce
+Group=bruce
+WorkingDirectory=/home/bruce/matrix-os
+Environment=PATH=/usr/local/bin:/usr/bin:/bin
+ExecStart=/usr/local/bin/bun scripts/mos-alert.ts
+# 有告警时退出码 0；webhook 发不出去才非零。
+StandardOutput=append:/home/bruce/matrix-os/var/log/mos-alert.log
+StandardError=append:/home/bruce/matrix-os/var/log/mos-alert.log

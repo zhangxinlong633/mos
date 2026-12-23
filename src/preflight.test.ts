@@ -43,6 +43,7 @@ describe("上线门禁预检", () => {
         MOS_TLS: "1",
         MOS_AUTHZ: "1",
         MOS_LOGIN: "1",
+        MOS_GATEWAY_TOKEN: "gw-secret",
       },
       recordOk: true,
       s3dfsOk: true,
@@ -56,5 +57,26 @@ describe("上线门禁预检", () => {
     expect(report.ready).toBe(true);
     expect(report.blockers).toBe(0);
     expect(report.warnings).toBe(0);
+  });
+
+  test("生产模式下缺网关令牌、仍用默认 STARDUST_TOKEN 或跨域全放都会被阻塞", () => {
+    const report = evaluatePreflight({
+      mode: "prod",
+      env: {
+        STARDUST_TOKEN: "local",
+        MOS_NODE_CA: "pub-key",
+        MOS_TLS: "1",
+        MOS_AUTHZ: "1",
+        MOS_LOGIN: "1",
+        MOS_CORS_ORIGINS: "*",
+      },
+      recordOk: true,
+      s3dfsOk: true,
+      stardustOk: true,
+      aliveWorkers: 3,
+      memberCount: 3,
+    });
+    const blocked = report.items.filter((i) => i.level === "blocker").map((i) => i.id).sort();
+    expect(blocked).toEqual(["cors", "gateway-token", "stardust-token-weak"]);
   });
 });
