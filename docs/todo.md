@@ -88,7 +88,7 @@
 - [ ] 1.2 尾巴：在两台真机上用 `MOS_SEEDS` 验证；dleveldb 环离开已在工作区改了，还没在两台真机上验；neoagent 逐台重启没做；多机时有进程收到 SIGTERM 不退出（`down.sh` 强制结束兜底），原因待查。
 - [ ] 1.3 尾巴：确认、续租、写结果仍只认 stardust 共用令牌；s3dfs 和 dleveldb 不区分节点，拿到存储密钥就能写心跳和结果对象（只是不被认）。一次性加入令牌自动批准已接在领证口，还没在组网栈上验完。`mos-mesh` 会自己 renew。
 - [x] 1.4 尾巴：已在三台真机（`190/191/192`）全面开启 `MOS_NODE_CA` + `STARDUST_NODE_CA`，签发并登记 3 台 Ed25519 节点凭证，实测签名心跳零 `authError` 且任务正常运行。
-- [ ] 1.5 尾巴：`MOS_CLUSTER` 领证和 Next 信任集群 CA 已在工作区改了；证书续期后要重启才换上；没在两台真机上抓包。
+- [x] 1.5 尾巴：已在三台真机（`190/191/192`）全面开启 `MOS_TLS=1` 双向 TLS（记录、s3dfs 索引/块/API、stardust API/队列/工人、网关 HTTPS、控制台 HTTPS 与任务专用 `:9001` 代理），实测明文与无证连接全部被拒、`mos-e2e-verify --prod` 全绿；证书续期仍需重启生效。
 
 ### 第 2 档：中近，发现问题、扛住故障
 
@@ -101,15 +101,15 @@
 本机已接上代码：Linux cgroup v2、GPU 编号分配、磁盘不足停止领取、可选 iptables 拦控制面端口、按余量派发、预留、成组提交（按空闲槽位与余量模拟扣减 + 统一 `gangId` + 中途失败自动回滚）、高优先级等待超时抢占与重入队（`preemptAfterSec` + `src/preempt.ts`）、按命名空间资源用量的加权公平共享调度（`src/fair-share.ts`）、分层数据就近/空闲/历史耗时派发、按命名空间轮转、成员表 `MOS_RACK`、周期任务入口、等待超时、按历史耗时预检。这台 Mac 上没有 Linux cgroup、CUDA 和 iptables，这三项要在 Linux 工人上验。
 
 - [ ] 3.8 尾巴：抢占逻辑与重入队已接上（`src/preempt.ts` + `operator`）；多机满载场景下宽限期信号收敛还需真机验收。
-- [x] 3.10 尾巴：Mos 侧已改为分层就近优先且扫描全部输入副本；`deps/s3dfs` 已实现 `GET /_s3dfs/locate` 返回真实副本块节点（需将在线旧版 `s3dfs` 升级到 `deps/s3dfs` 后生效）。
+- [x] 3.10 尾巴：Mos 侧已改为分层就近优先且扫描全部输入副本；三台在线 `s3dfs` 已升级到支持 `GET /_s3dfs/locate` 与双向 TLS 的版本。
 - [ ] 3.3 尾巴：每任务独立临时目录与按字节磁盘配额清理已接入（`src/task-workdir.ts` + `src/fork.ts`）；多机容器/OS 级硬限额仍需在 Linux 工人上验。
 
 ### 第 4 档：远，运维生命周期
 
 本机已接上：`mos-rollout` 状态机与失败熔断回滚（`src/rollout.ts`）、`mos-member safe-retire` 安全退役 5 步闭环（`src/retire.ts`）、`mos-upgrade` 排空自检、版本不符拒绝领取、`mos-config`、`mos-backup` / `mos-restore`（含 SHA-256 校验与对象恢复）、[灾难恢复](disaster-recovery.md)、`mos-scale`、用量含 GPU 时和存储量。stardust 已能按发布版本拉取程序。
 
-- [ ] 4.1 尾巴：已接上跨节点远程滚动升级控制通道（`/api/rollout/node` + `mos-rollout.ts`）；自动回滚镜像切换还需结合节点部署脚本。
-- [ ] 4.5 尾巴：已接上全量系统/业务记录与任务引用对象正文的带 SHA-256 校验备份/恢复（`src/backup.ts` + `mos-backup` / `mos-restore`）；异地归档与整桶冷快照还需在多机环境演练。
+- [ ] 4.1 尾巴：已接上跨节点远程滚动升级控制通道（`/api/rollout/node` + `mos-rollout.ts --ref` + `scripts/mos-node-upgrade.sh` 真实切版本/安装/重启/回滚）；待在三机上做一次带业务的实盘灰度演练。
+- [ ] 4.5 尾巴：已在三台真机（`190/191/192`）完成全量 SHA-256 备份与真实灾备恢复（`mos-backup` → 清空受损 `s3dfs` → `mos-restore` 48 秒无损恢复 199 份校验文件含 189 个对象与全量记录）；剩余异地归档与整桶冷快照待补充。
 - [ ] 4.8 FreeBSD 冒烟测试，然后是 Windows 工人；移动端单独立项。
 
 ### 第 5 档：更远，存储语义与跨站点
