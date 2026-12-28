@@ -101,3 +101,18 @@ export function sessionFromRequest(req: Request): string | null {
   const header = req.headers.get("x-mos-session")?.trim();
   return header || null;
 }
+
+export function isSecureRequest(req: Request, scheme: string): boolean {
+  if (scheme === "https") return true;
+  const proto = req.headers.get("x-forwarded-proto")?.split(",")[0]?.trim().toLowerCase();
+  return proto === "https";
+}
+
+export function sessionCookieHeader(token: string, opts: { secure: boolean; maxAgeSec?: number }): string {
+  const maxAge = Math.max(0, Math.floor(opts.maxAgeSec ?? SESSION_MS / 1000));
+  return `mos_session=${encodeURIComponent(token)}; Path=/; HttpOnly; SameSite=Lax; Max-Age=${maxAge}${opts.secure ? "; Secure" : ""}`;
+}
+
+export function clearSessionCookieHeader(opts: { secure: boolean }): string {
+  return `mos_session=; Path=/; HttpOnly; SameSite=Lax; Max-Age=0${opts.secure ? "; Secure" : ""}`;
+}

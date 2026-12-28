@@ -15,6 +15,8 @@ describe("网关令牌", () => {
     const token = "prod-token";
     expect(gatewayAllowed({ method: "GET", pathname: "/health", authorization: null, token })).toBe(true);
     expect(gatewayAllowed({ method: "GET", pathname: "/api/status", authorization: null, token })).toBe(true);
+    expect(gatewayAllowed({ method: "POST", pathname: "/api/login", authorization: null, token })).toBe(true);
+    expect(gatewayAllowed({ method: "POST", pathname: "/api/logout", authorization: null, token })).toBe(true);
     expect(gatewayAllowed({ method: "POST", pathname: "/api/submit", authorization: null, token })).toBe(false);
     expect(gatewayAllowed({ method: "GET", pathname: "/api/tasks", authorization: null, token })).toBe(false);
     expect(gatewayAllowed({ method: "GET", pathname: "/api/files/raw", authorization: "Bearer wrong-token", token })).toBe(false);

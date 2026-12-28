@@ -127,6 +127,17 @@ export function evaluatePreflight(input: PreflightInput): PreflightReport {
     "控制台登录 (MOS_LOGIN=1)",
     loginOn ? "已开启" : "未开启",
   );
+  if (loginOn) {
+    const sess = input.env.MOS_SESSION_SECRET?.trim() ?? "";
+    const tok = input.env.STARDUST_TOKEN?.trim() ?? "";
+    const separated = Boolean(sess) && sess !== tok;
+    push(
+      "session-secret",
+      separated ? "ok" : prod ? "blocker" : "warn",
+      "独立会话密钥 (MOS_SESSION_SECRET)",
+      separated ? "已独立配置" : (sess ? "与 STARDUST_TOKEN 相同，生产应拆分为独立随机密钥" : "未配置（当前回退复用 STARDUST_TOKEN）"),
+    );
+  }
 
   const gatewayToken = Boolean(input.env.MOS_GATEWAY_TOKEN?.trim());
   push(

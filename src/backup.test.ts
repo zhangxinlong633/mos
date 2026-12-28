@@ -1,8 +1,8 @@
 import { describe, expect, test } from "bun:test";
-import { mkdtemp, rm, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readdir, rm, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
-import { createBackup, restoreBackup, type BackupIO } from "./backup.ts";
+import { createBackup, pruneBackups, restoreBackup, type BackupIO } from "./backup.ts";
 import { buildTaskRecord, jobOutputKeys } from "./task-record.ts";
 
 function memoryIO() {
@@ -91,6 +91,32 @@ describe("完整备份与带校验恢复", () => {
       await expect(restoreBackup(dir, dst.io)).rejects.toThrow(/校验失败/);
       expect(dst.records.size).toBe(0);
       expect(dst.objects.size).toBe(0);
+    } finally {
+      await rm(dir, { recursive: true, force: true });
+    }
+  });
+
+  test("按份数清理过期自动备份，保留最新 N 份和手工基线目录", async () => {
+    const dir = await mkdtemp(path.join(os.tmpdir(), "mos-backup-prune-"));
+    try {
+      const dirs = [
+        "2026-12-20T03-30-00-000Z",
+        "2026-12-21T03-30-00-000Z",
+        "2026-12-22T03-30-00-000Z",
+        "2026-12-23T03-30-00-000Z",
+        "prelaunch-baseline",
+      ];
+      for (const name of dirs) await mkdir(path.join(dir, name), { recursive: true });
+
+      const result = await pruneBackups(dir, 2);
+      expect(result.kept).toEqual(["2026-12-23T03-30-00-000Z", "2026-12-22T03-30-00-000Z"]);
+      expect(result.removed).toEqual(["2026-12-21T03-30-00-000Z", "2026-12-20T03-30-00-000Z"]);
+      const remaining = (await readdir(dir)).sort();
+      expect(remaining).toEqual([
+        "2026-12-22T03-30-00-000Z",
+        "2026-12-23T03-30-00-000Z",
+        "prelaunch-baseline",
+      ]);
     } finally {
       await rm(dir, { recursive: true, force: true });
     }

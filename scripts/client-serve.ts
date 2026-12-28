@@ -30,9 +30,11 @@ import { foldStardustStatus, type MosTaskState } from "../src/task-state.ts";
 import { gatewayAllowed } from "../src/gateway-auth.ts";
 import { parseBatchJobs } from "../src/submit-batch.ts";
 import { createOperator, type OperateRequest } from "../src/operator.ts";
-import { authzEnabled, GrantDenied, requireGrant, type GrantRole } from "../src/grant.ts";
-import { loginEnabled, readSession, sessionFromRequest, signSession, verifyPassword } from "../src/login.ts";
+import { authzEnabled, GrantDenied, readGrant, requireGrant, type GrantRole } from "../src/grant.ts";
+import { clearSessionCookieHeader, isSecureRequest, loginEnabled, readSession, sessionCookieHeader, sessionFromRequest, signSession, verifyPassword } from "../src/login.ts";
+import { createLoginLimiter } from "../src/login-limit.ts";
 import { renderMetrics } from "../src/metrics.ts";
+import { certDaysLeft } from "../src/alert-state.ts";
 import { healthPlan } from "../src/health-plan.ts";
 import { searchTaskLogs } from "../src/logs.ts";
 import { capacityOverview } from "../src/capacity.ts";
@@ -72,6 +74,11 @@ const limiter = createGatewayLimiter({
   ratePerSec: Number(env.MOS_GATEWAY_RATE ?? "200") || 200,
   burst: Number(env.MOS_GATEWAY_BURST ?? "1000") || 1000,
   maxInflight: Number(env.MOS_GATEWAY_MAX_INFLIGHT ?? "2000") || 2000,
+});
+const loginLimiter = createLoginLimiter({
+  maxAttempts: Number(env.MOS_LOGIN_MAX_ATTEMPTS ?? "5") || 5,
+  windowMs: (Number(env.MOS_LOGIN_WINDOW_SEC ?? "300") || 300) * 1000,
+  lockMs: (Number(env.MOS_LOGIN_LOCK_SEC ?? "600") || 600) * 1000,
 });
 
 function json(data: unknown, status = 200): Response {
@@ -1088,6 +1095,52 @@ async function askNeo(
   }
 }
 
+const METRICS_TTL_MS = 5_000;
+let metricsCache: { text: string; at: number } | null = null;
+let metricsFlight: Promise<string> | null = null;
+
+async function collectMetricsText(): Promise<string> {
+  const now = Date.now();
+  if (metricsCache && now - metricsCache.at < METRICS_TTL_MS) {
+    return metricsCache.text;
+  }
+  if (metricsFlight) return metricsFlight;
+  metricsFlight = (async () => {
+    const s3Start = Date.now();
+    const [listed, workers, disk] = await Promise.all([
+      listTasks(env, namespace).catch(() => ({ jobs: [] as { status?: string }[] })) as Promise<{ jobs?: { status?: string }[] }>,
+      listWorkers(env).catch(() => []),
+      s3dfsHealth(env).then((res) => ({ res, ms: Date.now() - s3Start })),
+    ]);
+    const jobs = listed.jobs ?? [];
+    const body = (disk.res.body && typeof disk.res.body === "object")
+      ? disk.res.body as { replicaShort?: number; liveBlocks?: number }
+      : {};
+    const maxSkew = workers.reduce((m, row) => Math.max(m, Math.abs(row.skewMs ?? 0)), 0);
+    const text = renderMetrics({
+      queueDepth: jobs.filter((job) => job.status === "queued").length,
+      running: jobs.filter((job) => job.status === "running").length,
+      succeeded: jobs.filter((job) => job.status === "succeeded").length,
+      failed: jobs.filter((job) => job.status === "failed").length,
+      workersAlive: workers.filter((row) => !row.stale && !row.late).length,
+      workersBusy: workers.filter((row) => !row.stale && (row.slots ?? 0) > 0 && (row.active ?? 0) >= (row.slots ?? 0)).length,
+      workersOffline: workers.filter((row) => row.stale && !row.drain).length,
+      workersMaxSkewMs: Math.round(maxSkew),
+      storageOk: disk.res.ok,
+      replicaShort: Number(body.replicaShort ?? 0),
+      s3dfsHealthMs: disk.ms,
+      tlsCertDaysLeft: env.MOS_TLS === "1" ? certDaysLeft(env.MOS_TLS_CERT) : undefined,
+      gatewayRssBytes: process.memoryUsage().rss,
+      gatewayUptimeSeconds: Math.max(0, Math.floor((Date.now() - gatewayStartedAt) / 1000)),
+    });
+    metricsCache = { text, at: Date.now() };
+    return text;
+  })().finally(() => {
+    metricsFlight = null;
+  });
+  return metricsFlight;
+}
+
 const gatewayTls = mosTls(env);
 const gatewayScheme = gatewayTls ? "https" : "http";
 const server = Bun.serve({
@@ -1128,33 +1181,89 @@ const server = Bun.serve({
         return json({ ok: true, service: "mos-gateway" });
       }
       if (url.pathname === "/metrics" && req.method === "GET") {
-        const listed = await listTasks(env, namespace).catch(() => ({ jobs: [] as { status?: string }[] })) as { jobs?: { status?: string }[] };
-        const jobs = listed.jobs ?? [];
-        const workers = await listWorkers(env).catch(() => []);
-        const disk = await s3dfsHealth(env);
-        const body = (disk.body && typeof disk.body === "object") ? disk.body as { replicaShort?: number; liveBlocks?: number } : {};
-        return new Response(renderMetrics({
-          queueDepth: jobs.filter((job) => job.status === "queued").length,
-          running: jobs.filter((job) => job.status === "running").length,
-          succeeded: jobs.filter((job) => job.status === "succeeded").length,
-          failed: jobs.filter((job) => job.status === "failed").length,
-          workersAlive: workers.filter((row) => !row.stale && !row.late).length,
-          workersBusy: workers.filter((row) => !row.stale && (row.slots ?? 0) > 0 && (row.active ?? 0) >= (row.slots ?? 0)).length,
-          storageOk: disk.ok,
-          replicaShort: Number(body.replicaShort ?? 0),
-        }), { headers: { "content-type": "text/plain; version=0.0.4; charset=utf-8" } });
+        const text = await collectMetricsText();
+        return new Response(text, { headers: { "content-type": "text/plain; version=0.0.4; charset=utf-8" } });
       }
       if (url.pathname === "/api/login" && req.method === "POST") {
-        const body = await req.json() as { name?: string; password?: string };
-        if (!body.name || !body.password) return json({ error: "需要 name 和 password" }, 400);
-        if (!(await verifyPassword(env, body.name, body.password))) return json({ error: "用户名或密码不对" }, 401);
+        let body: { name?: string; password?: string };
+        try {
+          body = await req.json() as { name?: string; password?: string };
+        } catch {
+          return json({ error: "请求体不是合法 JSON" }, 400);
+        }
+        if (!body?.name || !body?.password) return json({ error: "需要 name 和 password" }, 400);
+        const clientIp = req.headers.get("x-forwarded-for")?.split(",")[0]?.trim() || srv.requestIP(req)?.address || "unknown";
+        const allowed = loginLimiter.check(clientIp, body.name);
+        if (!allowed.ok) {
+          await writeAudit({
+            action: "auth.login",
+            target: `user/${body.name}`,
+            ok: false,
+            detail: { ip: clientIp, locked: true },
+            error: allowed.reason,
+          }).catch(() => {});
+          return tooBusy(allowed.reason, allowed.retryAfterSec);
+        }
+        let ok = false;
+        try {
+          ok = await verifyPassword(env, body.name, body.password);
+        } catch {
+          ok = false;
+        }
+        if (!ok) {
+          const failed = loginLimiter.fail(clientIp, body.name);
+          await writeAudit({
+            action: "auth.login",
+            target: `user/${body.name}`,
+            ok: false,
+            detail: { ip: clientIp, attempts: failed.attempts, locked: failed.locked },
+            error: failed.locked ? "登录失败次数过多，已临时锁定" : "用户名或密码不对",
+          }).catch(() => {});
+          if (failed.locked) {
+            return tooBusy(`登录失败次数过多，请 ${failed.retryAfterSec} 秒后再试`, failed.retryAfterSec);
+          }
+          return json({ error: "用户名或密码不对" }, 401);
+        }
+        loginLimiter.reset(clientIp, body.name);
         const token = signSession(env, body.name);
+        await writeAudit({
+          action: "auth.login",
+          target: `user/${body.name}`,
+          ok: true,
+          detail: { ip: clientIp },
+        }).catch(() => {});
         const response = json({ ok: true, name: body.name, session: token });
-        response.headers.append("set-cookie", `mos_session=${encodeURIComponent(token)}; Path=/; HttpOnly; SameSite=Lax`);
+        response.headers.append("set-cookie", sessionCookieHeader(token, { secure: isSecureRequest(req, gatewayScheme) }));
+        return response;
+      }
+      if (url.pathname === "/api/logout" && req.method === "POST") {
+        const current = loginEnabled(env) ? readSession(env, sessionFromRequest(req)) : null;
+        if (current) {
+          await writeAudit({ action: "auth.logout", target: `user/${current.name}`, ok: true }).catch(() => {});
+        }
+        const response = json({ ok: true });
+        response.headers.append("set-cookie", clearSessionCookieHeader({ secure: isSecureRequest(req, gatewayScheme) }));
         return response;
       }
 
       const session = loginEnabled(env) ? readSession(env, sessionFromRequest(req)) : null;
+      if (url.pathname === "/api/me" && req.method === "GET") {
+        if (loginEnabled(env) && !session) {
+          return json({ authenticated: false, loginRequired: true, namespace, error: "需要登录" }, 401);
+        }
+        const name = session?.name || requestCaller(req);
+        const role = authzEnabled(env)
+          ? ((await readGrant(env, name).catch(() => null))?.roles[namespace] ?? null)
+          : "ops";
+        return json({
+          authenticated: true,
+          loginRequired: loginEnabled(env),
+          name,
+          namespace,
+          role,
+          ...(session ? { expiresAt: session.expiresAt } : {}),
+        });
+      }
       // 节点之间的滚动升级调用带集群共用的 STARDUST_TOKEN（浏览器拿不到），只对 /api/rollout/node 生效。
       const nodeCall = url.pathname === "/api/rollout/node" && nodeTokenMatches(req.headers.get("x-mos-node-token"), env.STARDUST_TOKEN ?? "");
       if (loginEnabled(env) && !session && !nodeCall && url.pathname !== "/api/status") {

@@ -12,7 +12,7 @@ if [ "$(id -u)" != "0" ]; then
   exit 1
 fi
 
-units="mos-stack.service mos-gateway.service mos-web.service mos-alert.service mos-alert.timer"
+units="mos-stack.service mos-gateway.service mos-web.service mos-alert.service mos-alert.timer mos-backup.service mos-backup.timer"
 for unit in $units; do
   src="$ROOT/scripts/systemd/$unit"
   [ -f "$src" ] || { echo "缺少 $src" >&2; exit 1; }
@@ -26,8 +26,8 @@ if systemctl list-unit-files mos-record.service >/dev/null 2>&1; then
 fi
 
 systemctl daemon-reload
-for unit in mos-stack.service mos-gateway.service mos-web.service mos-alert.timer; do
+for unit in mos-stack.service mos-gateway.service mos-web.service mos-alert.timer mos-backup.timer; do
   systemctl enable "$unit" >/dev/null 2>&1 || true
 done
-echo "已 enable；启动：systemctl start mos-stack mos-gateway mos-web mos-alert.timer"
+echo "已 enable；启动：systemctl start mos-stack mos-gateway mos-web mos-alert.timer mos-backup.timer"
 echo "上线前：bun scripts/mos-preflight.ts --prod"

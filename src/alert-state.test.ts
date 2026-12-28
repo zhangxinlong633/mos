@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import { diffAlerts, evaluateAlerts, type AlertObservation } from "./alert-state.ts";
+import { diffAlerts, evaluateAlerts, parseLinuxMeminfo, type AlertObservation } from "./alert-state.ts";
 
 const healthy: AlertObservation = {
   recordOk: true,
@@ -26,6 +26,25 @@ describe("告警判定", () => {
       tlsDaysLeft: 2,
     }).map((a) => a.key);
     expect(keys).toEqual(["storage.lost", "worker.offline.gpu-02", "queue.backlog", "tls.expiry"]);
+  });
+
+  test("主机内存过高与磁盘空间不足触发对应级别告警", () => {
+    const warn = evaluateAlerts({ ...healthy, memUsedPct: 87.5, diskFreePct: 8.2 });
+    expect(warn.map((a) => [a.key, a.severity])).toEqual([
+      ["host.mem", "warning"],
+      ["host.disk", "warning"],
+    ]);
+    const crit = evaluateAlerts({ ...healthy, memUsedPct: 95.1, diskFreePct: 3.4 });
+    expect(crit.map((a) => [a.key, a.severity])).toEqual([
+      ["host.mem", "critical"],
+      ["host.disk", "critical"],
+    ]);
+    expect(evaluateAlerts({ ...healthy, memUsedPct: 50, diskFreePct: 40 })).toEqual([]);
+  });
+
+  test("解析 Linux /proc/meminfo 按 MemAvailable 计算使用率", () => {
+    const pct = parseLinuxMeminfo("MemTotal:       16000000 kB\nMemFree:         1000000 kB\nMemAvailable:   12000000 kB\n");
+    expect(pct).toBeCloseTo(25, 2);
   });
 });
 

@@ -1,0 +1,13 @@
+[Unit]
+Description=Mos 每日自动全量备份（SHA-256 校验，保留最近 7 份）
+After=mos-stack.service
+
+[Service]
+Type=oneshot
+User=bruce
+Group=bruce
+WorkingDirectory=/home/bruce/matrix-os
+Environment=PATH=/usr/local/bin:/usr/bin:/bin
+ExecStart=/usr/local/bin/bun scripts/mos-backup.ts --keep 7
+StandardOutput=append:/home/bruce/matrix-os/var/log/mos-backup.log
+StandardError=append:/home/bruce/matrix-os/var/log/mos-backup.log

@@ -8,26 +8,34 @@ export type MetricSample = {
   workersBusy: number;
   storageOk: boolean;
   replicaShort: number;
+  s3dfsHealthMs?: number;
+  workersOffline?: number;
+  workersMaxSkewMs?: number;
+  tlsCertDaysLeft?: number;
+  gatewayRssBytes?: number;
+  gatewayUptimeSeconds?: number;
 };
 
+function pushGauge(lines: string[], name: string, value: number | undefined) {
+  if (typeof value !== "number" || !Number.isFinite(value)) return;
+  lines.push(`# TYPE ${name} gauge`, `${name} ${value}`);
+}
+
 export function renderMetrics(sample: MetricSample): string {
-  const lines = [
-    "# TYPE mos_queue_depth gauge",
-    `mos_queue_depth ${sample.queueDepth}`,
-    "# TYPE mos_running gauge",
-    `mos_running ${sample.running}`,
-    "# TYPE mos_succeeded gauge",
-    `mos_succeeded ${sample.succeeded}`,
-    "# TYPE mos_failed gauge",
-    `mos_failed ${sample.failed}`,
-    "# TYPE mos_workers_alive gauge",
-    `mos_workers_alive ${sample.workersAlive}`,
-    "# TYPE mos_workers_busy gauge",
-    `mos_workers_busy ${sample.workersBusy}`,
-    "# TYPE mos_storage_ok gauge",
-    `mos_storage_ok ${sample.storageOk ? 1 : 0}`,
-    "# TYPE mos_replica_short gauge",
-    `mos_replica_short ${sample.replicaShort}`,
-  ];
+  const lines: string[] = [];
+  pushGauge(lines, "mos_queue_depth", sample.queueDepth);
+  pushGauge(lines, "mos_running", sample.running);
+  pushGauge(lines, "mos_succeeded", sample.succeeded);
+  pushGauge(lines, "mos_failed", sample.failed);
+  pushGauge(lines, "mos_workers_alive", sample.workersAlive);
+  pushGauge(lines, "mos_workers_busy", sample.workersBusy);
+  pushGauge(lines, "mos_workers_offline", sample.workersOffline);
+  pushGauge(lines, "mos_workers_max_skew_ms", sample.workersMaxSkewMs);
+  pushGauge(lines, "mos_storage_ok", sample.storageOk ? 1 : 0);
+  pushGauge(lines, "mos_replica_short", sample.replicaShort);
+  pushGauge(lines, "mos_s3dfs_health_ms", sample.s3dfsHealthMs);
+  pushGauge(lines, "mos_tls_cert_days_left", sample.tlsCertDaysLeft);
+  pushGauge(lines, "mos_gateway_rss_bytes", sample.gatewayRssBytes);
+  pushGauge(lines, "mos_gateway_uptime_seconds", sample.gatewayUptimeSeconds);
   return `${lines.join("\n")}\n`;
 }

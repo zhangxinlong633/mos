@@ -8,7 +8,7 @@
 import { mkdir, readFile, rename, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { listWorkers, openClient, s3dfsHealth, serviceOrigin } from "../src/client.ts";
-import { certDaysLeft, diffAlerts, evaluateAlerts, type AlertState } from "../src/alert-state.ts";
+import { certDaysLeft, diffAlerts, evaluateAlerts, hostResourceStats, type AlertState } from "../src/alert-state.ts";
 import { localNodeId } from "../src/node-identity.ts";
 import { mosFetch } from "../src/tls-fetch.ts";
 import { summarizeWorkers } from "../src/worker-health.ts";
@@ -43,6 +43,7 @@ const [recordOk, disk, stardustOk, workers, overview] = await Promise.all([
 const summary = summarizeWorkers(workers);
 const diskBody = (disk.body && typeof disk.body === "object" ? disk.body : {}) as { lost?: number };
 
+const hostStats = hostResourceStats(root);
 const current = evaluateAlerts({
   recordOk,
   storageOk: disk.ok,
@@ -54,6 +55,8 @@ const current = evaluateAlerts({
   queued: overview?.counts?.queued,
   queueLimit,
   tlsDaysLeft: env.MOS_TLS === "1" ? certDaysLeft(env.MOS_TLS_CERT) : undefined,
+  memUsedPct: hostStats.memUsedPct,
+  diskFreePct: hostStats.diskFreePct,
 });
 
 let prev: AlertState = {};

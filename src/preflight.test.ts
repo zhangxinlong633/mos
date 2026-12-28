@@ -43,6 +43,7 @@ describe("上线门禁预检", () => {
         MOS_TLS: "1",
         MOS_AUTHZ: "1",
         MOS_LOGIN: "1",
+        MOS_SESSION_SECRET: "session-secret",
         MOS_GATEWAY_TOKEN: "gw-secret",
       },
       recordOk: true,
@@ -77,6 +78,6 @@ describe("上线门禁预检", () => {
       memberCount: 3,
     });
     const blocked = report.items.filter((i) => i.level === "blocker").map((i) => i.id).sort();
-    expect(blocked).toEqual(["cors", "gateway-token", "stardust-token-weak"]);
+    expect(blocked).toEqual(["cors", "gateway-token", "session-secret", "stardust-token-weak"]);
   });
 });

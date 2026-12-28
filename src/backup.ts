@@ -4,7 +4,7 @@
  * 以及任务引用的 s3dfs 对象正文；恢复前先做全量摘要核对，损坏即拒。
  */
 import { createHash } from "node:crypto";
-import { mkdir, readFile, writeFile } from "node:fs/promises";
+import { mkdir, readdir, readFile, rm, writeFile } from "node:fs/promises";
 import path from "node:path";
 import type { TaskRecord } from "./task-record.ts";
 
@@ -217,4 +217,31 @@ export async function restoreBackup(
     objectsRestored,
     verifiedFiles: manifest.records.length + manifest.objects.length,
   };
+}
+
+const TIMESTAMP_BACKUP_DIR = /^\d{4}-\d{2}-\d{2}T\d{2}-\d{2}-\d{2}(?:-\d+Z)?$/;
+
+/**
+ * 清理超出保留份数的自动时间戳备份目录，保留最新的 keep 份。
+ * 手工命名的基线目录（例如 prelaunch-baseline）不匹配时间戳规则，不会被清理。
+ */
+export async function pruneBackups(
+  backupRoot: string,
+  keep: number,
+): Promise<{ kept: string[]; removed: string[] }> {
+  if (!Number.isInteger(keep) || keep < 1) {
+    throw new Error(`keep 必须是正整数，收到 ${String(keep)}`);
+  }
+  const entries = await readdir(backupRoot, { withFileTypes: true }).catch(() => []);
+  const timed = entries
+    .filter((entry) => entry.isDirectory() && TIMESTAMP_BACKUP_DIR.test(entry.name))
+    .map((entry) => entry.name)
+    .sort()
+    .reverse();
+  const kept = timed.slice(0, keep);
+  const removed = timed.slice(keep);
+  for (const name of removed) {
+    await rm(path.join(backupRoot, name), { recursive: true, force: true });
+  }
+  return { kept, removed };
 }

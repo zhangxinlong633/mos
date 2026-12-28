@@ -1,0 +1,10 @@
+[Unit]
+Description=Mos 每日自动全量备份定时器
+
+[Timer]
+OnCalendar=*-*-* 03:30:00
+RandomizedDelaySec=10min
+Persistent=true
+
+[Install]
+WantedBy=timers.target

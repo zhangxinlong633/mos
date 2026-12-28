@@ -26,6 +26,12 @@ function loadChart(): Promise<void> {
   });
 }
 
+const ROLE_LABELS: Record<string, string> = {
+  read: "只读",
+  submit: "提交",
+  ops: "运维",
+};
+
 export default function ConsoleApp() {
   const ready = useRef(false);
 
@@ -39,9 +45,40 @@ export default function ConsoleApp() {
         document.getElementById("btn-refresh")?.click();
       })
       .catch(() => {});
-    void fetch("/api/status", { credentials: "include" }).then((res) => {
-      if (res.status === 401) window.location.href = "/login";
-    }).catch(() => {});
+
+    const logoutBtn = document.getElementById("btn-logout");
+    const onLogout = () => {
+      void fetch("/api/logout", { method: "POST", credentials: "include" })
+        .finally(() => {
+          window.location.replace("/login");
+        });
+    };
+    logoutBtn?.addEventListener("click", onLogout);
+
+    void fetch("/api/me", { credentials: "include" })
+      .then(async (res) => {
+        if (res.status === 401) {
+          window.location.replace("/login");
+          return;
+        }
+        if (!res.ok) return;
+        const me = await res.json().catch(() => null) as {
+          name?: string;
+          role?: string | null;
+          loginRequired?: boolean;
+        } | null;
+        if (!me) return;
+        const chip = document.getElementById("user-chip");
+        if (chip && me.name) {
+          const roleText = me.role ? ROLE_LABELS[me.role] || me.role : "";
+          chip.textContent = roleText ? `${me.name} · ${roleText}` : me.name;
+          chip.hidden = false;
+        }
+        if (logoutBtn && me.loginRequired) {
+          logoutBtn.hidden = false;
+        }
+      })
+      .catch(() => {});
     bootCockpit();
   }, []);
 
