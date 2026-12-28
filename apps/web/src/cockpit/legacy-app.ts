@@ -1,7 +1,7 @@
 /** 驾驶台前端（浏览器模块）。挂在 Next `/console`，尚未拆 React。 */
 // @ts-nocheck — 先保行为，后续按页拆组件时再补严类型。
 
-type PageTab = "home" | "tasks" | "work" | "neo";
+type PageTab = "home" | "tasks" | "work" | "ops" | "neo";
 type TaskFilter = "all" | "live" | "succeeded" | "failed" | "gui" | "batch" | string;
 
 type TaskCargo = {
@@ -131,6 +131,13 @@ export function bootCockpit(): void {
   const artifactTitle = mustEl<HTMLElement>("artifact-title");
   const artifactMeta = mustEl<HTMLElement>("artifact-meta");
   const artifactBody = mustEl<HTMLElement>("artifact-body");
+  const btnFollowLog = mustEl<HTMLButtonElement>("btn-follow-log");
+  const opsHostEl = mustEl<HTMLElement>("ops-host");
+  const opsWorkersEl = mustEl<HTMLElement>("ops-workers");
+  const opsWorkersMetaEl = mustEl<HTMLElement>("ops-workers-meta");
+  const opsCapacityEl = mustEl<HTMLElement>("ops-capacity");
+  const opsAuditEl = mustEl<HTMLElement>("ops-audit");
+  const opsAuditSearchEl = mustEl<HTMLInputElement>("ops-audit-search");
   const uploadsEl = mustEl<HTMLElement>("uploads");
   const uploadOut = mustEl<HTMLElement>("upload-out");
   const inputFileEl = mustEl<HTMLSelectElement>("input-file");
@@ -148,14 +155,19 @@ export function bootCockpit(): void {
     home: "总览",
     tasks: "任务",
     work: "作业",
+    ops: "集群运维",
     neo: "Neo",
   };
 
   const TASK_PAGE_SIZE = 8;
 
-  let currentTab: PageTab = (["home", "tasks", "work", "neo"].includes(localStorage.getItem("mos.tab") || "")
+  let currentTab: PageTab = (["home", "tasks", "work", "ops", "neo"].includes(localStorage.getItem("mos.tab") || "")
     ? (localStorage.getItem("mos.tab") as PageTab)
     : "home");
+  let logEventSource: EventSource | null = null;
+  let artifactJobId = "";
+  let cachedAuditEntries: unknown[] = [];
+  let opsAuditQuery = "";
   let selectedId: string | null = null;
   let selectedLive = false;
   let pollTimer: ReturnType<typeof setInterval> | null = null;
@@ -231,8 +243,45 @@ export function bootCockpit(): void {
     else appTitle.textContent = pageTitles[currentTab] || "Mos";
   }
 
+  function stopFollowLog() {
+    if (logEventSource) {
+      try { logEventSource.close(); } catch { /* ignore */ }
+      logEventSource = null;
+    }
+    btnFollowLog.classList.remove("live");
+    btnFollowLog.textContent = "实时追踪";
+  }
+
+  function startFollowLog(jobId) {
+    if (!jobId) return;
+    if (logEventSource) {
+      stopFollowLog();
+      return;
+    }
+    btnFollowLog.classList.add("live");
+    btnFollowLog.textContent = "停止追踪";
+    const es = new EventSource(`/api/logs/follow?job=${encodeURIComponent(jobId)}`);
+    logEventSource = es;
+    es.onmessage = (ev) => {
+      try {
+        const data = JSON.parse(ev.data);
+        if (typeof data.text === "string" && data.text.length > 0) {
+          artifactBody.textContent = formatArtifactText(data.text);
+          artifactBody.scrollTop = artifactBody.scrollHeight;
+        }
+      } catch {
+        // ignore parse error
+      }
+    };
+    es.onerror = () => {
+      stopFollowLog();
+    };
+  }
+
+  btnFollowLog.addEventListener("click", () => startFollowLog(artifactJobId));
+
   function showTab(tab: string | undefined | null) {
-    const next: PageTab = (tab === "home" || tab === "tasks" || tab === "work" || tab === "neo")
+    const next: PageTab = (tab === "home" || tab === "tasks" || tab === "work" || tab === "ops" || tab === "neo")
       ? tab
       : "home";
     currentTab = next;
@@ -244,6 +293,7 @@ export function bootCockpit(): void {
       el.classList.toggle("active", (el as HTMLElement).dataset.tab === next);
     });
     if (next !== "tasks") {
+      stopFollowLog();
       detailPanel.hidden = true;
       viewPanel.hidden = true;
       artifactPanel.hidden = true;
@@ -251,6 +301,9 @@ export function bootCockpit(): void {
     }
     syncChrome();
     ensureHomePoll();
+    if (next === "ops") {
+      refreshOps().catch(() => {});
+    }
     if (next === "neo") {
       neoInput.focus();
       neoLog.scrollTop = neoLog.scrollHeight;
@@ -263,6 +316,7 @@ export function bootCockpit(): void {
 
   btnBack.addEventListener("click", () => {
     if (!artifactPanel.hidden) {
+      stopFollowLog();
       artifactPanel.hidden = true;
     } else if (!viewPanel.hidden) {
       viewPanel.hidden = true;
@@ -286,8 +340,11 @@ export function bootCockpit(): void {
   }
 
   async function openArtifact(opts) {
+    stopFollowLog();
     const kind = opts.kind === "log" ? "log" : opts.kind === "file" ? "file" : "result";
     const title = kind === "log" ? "日志" : kind === "file" ? "业务文件" : "结果";
+    artifactJobId = (kind === "log" && opts.job && !String(opts.job).startsWith("gui_")) ? String(opts.job) : "";
+    btnFollowLog.hidden = !artifactJobId;
     showTab("tasks");
     artifactPanel.hidden = false;
     artifactTitle.textContent = title;
@@ -354,12 +411,17 @@ export function bootCockpit(): void {
   }
 
   document.getElementById("btn-close-artifact").addEventListener("click", () => {
+    stopFollowLog();
     artifactPanel.hidden = true;
     syncChrome();
   });
 
-  async function api(path, opts) {
-    const res = await fetch(path, opts);
+  async function api(path, opts = {}) {
+    const res = await fetch(path, { credentials: "include", ...opts });
+    if (res.status === 401 && path !== "/api/login") {
+      window.location.replace("/login");
+      throw new Error("需要重新登录");
+    }
     const text = await res.text();
     let body = text;
     try {
@@ -1292,13 +1354,161 @@ export function bootCockpit(): void {
     await refreshStatus();
   }
 
+  function renderOpsAudit() {
+    const q = opsAuditQuery.trim().toLowerCase();
+    const list = (cachedAuditEntries || []).filter((row) => {
+      if (!q) return true;
+      const hay = `${row.action || ""} ${row.target || ""} ${row.actor || ""} ${row.error || ""}`.toLowerCase();
+      return hay.includes(q);
+    });
+    if (!list.length) {
+      opsAuditEl.innerHTML = `<li class="muted" style="padding:0.5rem 0">${q ? "没有匹配的审计记录" : "暂无审计记录"}</li>`;
+      return;
+    }
+    opsAuditEl.innerHTML = list.slice(0, 60).map((row) => {
+      const ok = row.ok !== false;
+      const pill = `<span class="status-pill ${ok ? "ok" : "bad"}">${ok ? "通过" : "拒绝"}</span>`;
+      const at = row.at ? fmtTime(row.at) : "";
+      const errHtml = row.error ? `<div class="audit-err">${escapeHtml(row.error)}</div>` : "";
+      return `<li class="audit-row">${pill}<div class="audit-target"><span class="audit-act">${escapeHtml(row.action || "—")}</span> · ${escapeHtml(row.target || "—")}${row.actor ? ` (${escapeHtml(row.actor)})` : ""}</div><span class="audit-time">${escapeHtml(at)}</span>${errHtml}</li>`;
+    }).join("");
+  }
+
+  opsAuditSearchEl.addEventListener("input", () => {
+    opsAuditQuery = opsAuditSearchEl.value || "";
+    renderOpsAudit();
+  });
+
+  async function refreshOps() {
+    const [workersRes, planRes, scaleRes, auditRes] = await Promise.allSettled([
+      api("/api/workers"),
+      api("/api/health-plan"),
+      api("/api/scale"),
+      api("/api/audit?limit=60"),
+    ]);
+
+    if (workersRes.status === "fulfilled") {
+      const data = workersRes.value || {};
+      const host = data.host || {};
+      const sum = data.summary || {};
+      const plan = planRes.status === "fulfilled" ? planRes.value : null;
+      const memText = host.memUsedPct != null ? `${Number(host.memUsedPct).toFixed(1)}%` : "—";
+      const memCls = host.memUsedPct >= 92 ? "bad" : host.memUsedPct >= 85 ? "warn" : "ok";
+      const diskText = host.diskFreePct != null ? `${Number(host.diskFreePct).toFixed(1)}%` : "—";
+      const diskCls = host.diskFreePct <= 5 ? "bad" : host.diskFreePct <= 10 ? "warn" : "ok";
+      const tlsText = host.tlsDaysLeft != null ? `${host.tlsDaysLeft} 天` : "未开启";
+      const tlsCls = host.tlsDaysLeft != null ? (host.tlsDaysLeft <= 3 ? "bad" : host.tlsDaysLeft <= 10 ? "warn" : "ok") : "dim";
+      const planText = plan?.status === "ok" || !plan?.steps?.length ? "全部健康" : `${plan.steps.length} 项待处理`;
+      const planCls = plan?.status === "ok" || !plan?.steps?.length ? "ok" : "warn";
+
+      opsHostEl.classList.remove("muted");
+      opsHostEl.innerHTML = `
+        <div class="ops-metric-card"><span class="k">在线工人</span><span class="v ok">${sum.online ?? 0} / ${sum.total ?? 0}</span><span class="s">满载 ${sum.busy ?? 0} · 排空 ${sum.draining ?? 0} · 离线 ${sum.offline ?? 0}</span></div>
+        <div class="ops-metric-card"><span class="k">本机内存使用</span><span class="v ${memCls}">${memText}</span><span class="s">告警阈值 85% / 92%</span></div>
+        <div class="ops-metric-card"><span class="k">磁盘剩余空间</span><span class="v ${diskCls}">${diskText}</span><span class="s">告警阈值 10% / 5%</span></div>
+        <div class="ops-metric-card"><span class="k">TLS 证书剩余</span><span class="v ${tlsCls}">${tlsText}</span><span class="s">mTLS 双向认证</span></div>
+        <div class="ops-metric-card"><span class="k">巡检结论</span><span class="v ${planCls}">${escapeHtml(planText)}</span><span class="s">${escapeHtml(plan?.summary || "四分部正常")}</span></div>
+      `;
+
+      const workers = Array.isArray(data.workers) ? data.workers : [];
+      opsWorkersMetaEl.textContent = `共 ${workers.length} 台`;
+      opsWorkersEl.classList.remove("muted");
+      if (!workers.length) {
+        opsWorkersEl.innerHTML = `<p class="muted">暂无在线工人</p>`;
+      } else {
+        opsWorkersEl.innerHTML = workers.map((w) => {
+          const isDrain = Boolean(w.drain);
+          const isOffline = Boolean(w.stale);
+          const isBusy = !isOffline && !isDrain && (w.slots > 0) && ((w.active || 0) >= w.slots);
+          const pillCls = isOffline ? "bad" : isDrain ? "warn" : isBusy ? "live" : "ok";
+          const pillLabel = isOffline ? "离线" : isDrain ? "排空中" : isBusy ? "满载" : "在线";
+          const slots = Number(w.slots || 0);
+          const active = Number(w.active || 0);
+          const pct = slots > 0 ? Math.min(100, Math.round((active / slots) * 100)) : 0;
+          const skew = typeof w.skewMs === "number" ? `${Math.round(w.skewMs)}ms` : "—";
+          const skewCls = typeof w.skewMs === "number" && Math.abs(w.skewMs) > 5000 ? "bad" : "";
+          const labels = Array.isArray(w.labels) ? w.labels.filter((l) => !String(l).startsWith("mos:")).slice(0, 6).join(", ") : "";
+          const btnLabel = isDrain ? "恢复接单" : "排空节点";
+          const btnAct = isDrain ? "undrain" : "drain";
+          return `
+            <article class="worker-card">
+              <div class="worker-head">
+                <span class="worker-id">${escapeHtml(w.id || "—")}</span>
+                <span class="status-pill ${pillCls}">${pillLabel}</span>
+              </div>
+              <div class="worker-meta">
+                <span>槽位 <strong>${active}/${slots || "?"}</strong></span>
+                <span>时钟偏差 <strong class="${skewCls}">${escapeHtml(skew)}</strong></span>
+                ${w.os || w.arch ? `<span>${escapeHtml([w.os, w.arch].filter(Boolean).join("/"))}</span>` : ""}
+              </div>
+              <div class="slot-bar"><div class="slot-bar-fill" style="width:${pct}%"></div></div>
+              <div class="worker-actions">
+                <span class="muted" style="font-size:0.75rem;overflow:hidden;text-overflow:ellipsis;white-space:nowrap">${escapeHtml(labels || "默认标签")}</span>
+                <button type="button" class="ghost tiny" data-drain-worker="${escapeAttr(w.id || "")}" data-drain-act="${btnAct}">${btnLabel}</button>
+              </div>
+            </article>
+          `;
+        }).join("");
+      }
+    } else {
+      opsHostEl.innerHTML = `<p class="bad">无法读取工人状态：${escapeHtml(workersRes.reason?.message || "")}</p>`;
+    }
+
+    if (scaleRes.status === "fulfilled") {
+      const specs = Array.isArray(scaleRes.value?.specs) ? scaleRes.value.specs : [];
+      opsCapacityEl.classList.remove("muted");
+      opsCapacityEl.innerHTML = specs.length
+        ? specs.map((sp) => `
+          <div class="ops-metric-card">
+            <span class="k">${escapeHtml(sp.label || sp.spec || "默认规格")}</span>
+            <span class="v">${escapeHtml(String(sp.freeSlots ?? sp.free ?? 0))} 空闲 / ${escapeHtml(String(sp.totalSlots ?? sp.total ?? 0))}</span>
+            <span class="s">在岗 ${escapeHtml(String(sp.workers ?? 0))} 台 · 排队 ${escapeHtml(String(sp.queued ?? 0))}</span>
+          </div>
+        `).join("")
+        : `<p class="muted">暂无规格容量数据</p>`;
+    } else {
+      opsCapacityEl.innerHTML = `<p class="muted">容量统计暂不可用</p>`;
+    }
+
+    if (auditRes.status === "fulfilled") {
+      cachedAuditEntries = Array.isArray(auditRes.value?.entries) ? auditRes.value.entries : [];
+      opsAuditEl.classList.remove("muted");
+      renderOpsAudit();
+    } else {
+      opsAuditEl.innerHTML = `<li class="muted" style="padding:0.5rem 0">需要运维角色查看审计记录（${escapeHtml(auditRes.reason?.message || "无权限")}）</li>`;
+    }
+  }
+
+  opsWorkersEl.addEventListener("click", async (ev) => {
+    const btn = ev.target.closest("[data-drain-worker]");
+    if (!btn) return;
+    const id = btn.getAttribute("data-drain-worker");
+    const act = btn.getAttribute("data-drain-act");
+    if (!id || !act) return;
+    const drain = act === "drain";
+    if (!confirm(drain ? `确认排空工人 ${id}？排空后不再领取新任务，在途任务照常跑完。` : `确认恢复工人 ${id} 接单？`)) {
+      return;
+    }
+    btn.disabled = true;
+    try {
+      await api(`/api/workers/${encodeURIComponent(id)}/drain`, { method: drain ? "POST" : "DELETE" });
+      toast(drain ? `已排空 ${id}` : `已恢复 ${id}`, "ok");
+      await Promise.all([refreshOps(), refreshStatus()]);
+    } catch (e) {
+      toast(e.message, "bad");
+      btn.disabled = false;
+    }
+  });
+
   document.getElementById("btn-refresh").addEventListener("click", async () => {
     const btn = document.getElementById("btn-refresh");
     btn.disabled = true;
     btn.classList.add("busy");
     btn.textContent = "…";
     try {
-      await Promise.all([refreshTasks(), refreshStatus(), refreshUploads()]);
+      const jobs = [refreshTasks(), refreshStatus(), refreshUploads()];
+      if (currentTab === "ops") jobs.push(refreshOps());
+      await Promise.all(jobs);
       toast("已刷新", "ok");
     } catch (e) {
       toast(e.message, "bad");
@@ -1778,7 +1988,7 @@ export function bootCockpit(): void {
 
   resetNeoWelcome();
 
-  showTab(["home", "tasks", "work", "neo"].includes(currentTab) ? currentTab : "home");
+  showTab(["home", "tasks", "work", "ops", "neo"].includes(currentTab) ? currentTab : "home");
 
   refreshStatus().catch((e) => {
     statusEl.innerHTML = `<p class="bad">${e.message}</p>`;

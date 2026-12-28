@@ -34,7 +34,8 @@ import { authzEnabled, GrantDenied, readGrant, requireGrant, type GrantRole } fr
 import { clearSessionCookieHeader, isSecureRequest, loginEnabled, readSession, sessionCookieHeader, sessionFromRequest, signSession, verifyPassword } from "../src/login.ts";
 import { createLoginLimiter } from "../src/login-limit.ts";
 import { renderMetrics } from "../src/metrics.ts";
-import { certDaysLeft } from "../src/alert-state.ts";
+import { certDaysLeft, hostResourceStats } from "../src/alert-state.ts";
+import { summarizeWorkers } from "../src/worker-health.ts";
 import { healthPlan } from "../src/health-plan.ts";
 import { searchTaskLogs } from "../src/logs.ts";
 import { capacityOverview } from "../src/capacity.ts";
@@ -520,7 +521,33 @@ async function enrichTask(
   };
 }
 
+const TASKS_TTL_MS = 3_000;
+const tasksCache = new Map<string, { value: Awaited<ReturnType<typeof buildTasksFresh>>; at: number }>();
+const tasksFlight = new Map<string, Promise<Awaited<ReturnType<typeof buildTasksFresh>>>>();
+
+function invalidateTasksCache() {
+  tasksCache.clear();
+  statusCache = null;
+}
+
 async function buildTasks(reqHost: string) {
+  const now = Date.now();
+  const hit = tasksCache.get(reqHost);
+  if (hit && now - hit.at < TASKS_TTL_MS) return hit.value;
+  const inflight = tasksFlight.get(reqHost);
+  if (inflight) return inflight;
+  const p = buildTasksFresh(reqHost).then((value) => {
+    if (tasksCache.size > 16) tasksCache.clear();
+    tasksCache.set(reqHost, { value, at: Date.now() });
+    return value;
+  }).finally(() => {
+    tasksFlight.delete(reqHost);
+  });
+  tasksFlight.set(reqHost, p);
+  return p;
+}
+
+async function buildTasksFresh(reqHost: string) {
   const listed = await listTasks(env, namespace) as { jobs?: JobRow[] };
   const jobs = listed.jobs ?? [];
   const byId = new Map<string, TaskView>();
@@ -563,8 +590,29 @@ async function buildTasks(reqHost: string) {
 
 const writeAudit = operator.audit;
 
+const AUDIT_TTL_MS = 2_000;
+const auditCache = new Map<number, { value: Awaited<ReturnType<typeof buildAuditFresh>>; at: number }>();
+const auditFlight = new Map<number, Promise<Awaited<ReturnType<typeof buildAuditFresh>>>>();
+
 async function buildAudit(limit = 50) {
   const want = Math.max(1, Math.min(200, limit));
+  const now = Date.now();
+  const hit = auditCache.get(want);
+  if (hit && now - hit.at < AUDIT_TTL_MS) return hit.value;
+  const inflight = auditFlight.get(want);
+  if (inflight) return inflight;
+  const p = buildAuditFresh(want).then((value) => {
+    if (auditCache.size > 16) auditCache.clear();
+    auditCache.set(want, { value, at: Date.now() });
+    return value;
+  }).finally(() => {
+    auditFlight.delete(want);
+  });
+  auditFlight.set(want, p);
+  return p;
+}
+
+async function buildAuditFresh(want: number) {
   // 键按时间升序，先多扫一些再取尾部的最近若干条，并发读取避免 50 次串行 RTT。
   const keys = await scanRecordKeys(env, namespace, "audit/", 200).catch(() => [] as string[]);
   const slice = keys.slice(-want);
@@ -843,6 +891,7 @@ async function deleteTask(id: string, caller?: string) {
   }
   const deletedRecord = await deleteRecord(env, namespace, `task/${id}`);
   cargoCache.delete(id);
+  invalidateTasksCache();
   return { id, cancelled, cancelError, deletedRecord };
 }
 
@@ -871,6 +920,7 @@ async function updateTask(id: string, patch: {
   }
   await putRecord(env, namespace, `task/${id}`, JSON.stringify(next));
   cargoCache.delete(id);
+  invalidateTasksCache();
   return next;
 }
 
@@ -1314,7 +1364,8 @@ const server = Bun.serve({
       }
       const caller = session?.name || (nodeCall ? "mos-node" : requestCaller(req));
       if (authzEnabled(env) && !nodeCall && (url.pathname.startsWith("/api/") || url.pathname.startsWith("/proxy/"))) {
-        const need: GrantRole = url.pathname === "/api/audit" || url.pathname === "/api/verify" || url.pathname === "/api/rollout/node"
+        const isWorkerDrain = /^\/api\/workers\/[^/]+\/drain$/.test(url.pathname);
+        const need: GrantRole = url.pathname === "/api/audit" || url.pathname === "/api/verify" || url.pathname === "/api/rollout/node" || isWorkerDrain
           ? "ops"
           : req.method === "GET" ? "read" : "submit";
         try {
@@ -1422,6 +1473,42 @@ const server = Bun.serve({
       if (url.pathname === "/api/nodes" && req.method === "GET") {
         return json(await buildNodes());
       }
+      if (url.pathname === "/api/workers" && req.method === "GET") {
+        const workers = await listWorkers(env).catch(() => []);
+        const summary = summarizeWorkers(workers);
+        const capacity = capacityOverview(workers);
+        const host = hostResourceStats(root);
+        const tlsDaysLeft = env.MOS_TLS === "1" ? certDaysLeft(env.MOS_TLS_CERT) : undefined;
+        return json({
+          namespace,
+          workers,
+          summary,
+          capacity,
+          host: { ...host, tlsDaysLeft },
+        });
+      }
+      const workerDrainMatch = url.pathname.match(/^\/api\/workers\/([^/]+)\/drain$/);
+      if (workerDrainMatch && (req.method === "POST" || req.method === "DELETE")) {
+        const id = decodeURIComponent(workerDrainMatch[1]!);
+        if (!/^[A-Za-z0-9._-]{1,128}$/.test(id)) return json({ error: "工人编号不合法" }, 400);
+        const drain = req.method === "POST";
+        const res = await mosFetch(env, `${serviceOrigin(env, "stardust")}/v1/workers/${encodeURIComponent(id)}/drain`, {
+          method: drain ? "POST" : "DELETE",
+          headers: { authorization: `Bearer ${env.STARDUST_TOKEN ?? ""}` },
+          signal: AbortSignal.timeout(5000),
+        });
+        const text = await res.text().catch(() => "");
+        await writeAudit({
+          action: drain ? "worker.drain" : "worker.undrain",
+          target: `worker/${id}`,
+          ok: res.ok,
+          detail: { by: caller },
+          ...(res.ok ? {} : { error: text.slice(0, 300) || `HTTP ${res.status}` }),
+        }).catch(() => {});
+        if (!res.ok) return json({ error: text || `HTTP ${res.status}` }, res.status);
+        invalidateTasksCache();
+        return json({ ok: true, id, drain });
+      }
       if (url.pathname === "/api/tasks" && req.method === "GET") {
         return json(await buildTasks(reqHost));
       }
@@ -1429,6 +1516,7 @@ const server = Bun.serve({
         const body = await req.json() as { id?: string };
         if (!body.id) return json({ error: "需要 id" }, 400);
         cargoCache.delete(body.id);
+        invalidateTasksCache();
         const result = await callOperate({ op: "verify", id: body.id }, caller);
         return json(result.body, result.status);
       }
@@ -1499,6 +1587,7 @@ const server = Bun.serve({
         if (!slot.ok) return tooBusy(slot.reason, slot.retryAfterSec);
         try {
           const result = await callOperate({ op: "submit-batch", jobs }, caller);
+          invalidateTasksCache();
           return json(result.body, result.status);
         } finally {
           slot.release();
@@ -1510,6 +1599,7 @@ const server = Bun.serve({
         const slot = limiter.take(gatewayCaller(req.headers, srv.requestIP(req)?.address), 1);
         if (!slot.ok) return tooBusy(slot.reason, slot.retryAfterSec);
         const result = await submitProgram(body.program, { ...body, caller }).finally(slot.release);
+        invalidateTasksCache();
         if (result.ok && result.body && typeof result.body === "object" && result.body !== null) {
           const payload = result.body as { ui?: { kind?: string; url?: string; note?: string } };
           if (payload.ui) payload.ui = publicUi(payload.ui, reqHost);
@@ -1672,6 +1762,7 @@ const server = Bun.serve({
             files: detail.files,
             caller,
           });
+          invalidateTasksCache();
           if (result.ok && result.body && typeof result.body === "object" && result.body !== null) {
             const payload = result.body as { ui?: { kind?: string; url?: string; note?: string } };
             if (payload.ui) payload.ui = publicUi(payload.ui, reqHost);

@@ -1226,7 +1226,7 @@ button.tiny {
 /* 底栏 */
 .tabbar {
   display: grid;
-  grid-template-columns: repeat(4, 1fr);
+  grid-template-columns: repeat(5, 1fr);
   border-top: 1px solid rgba(36, 49, 64, 0.85);
   background: var(--bar);
   backdrop-filter: blur(16px);
@@ -1275,7 +1275,175 @@ button.tiny {
 
 @media (min-width: 900px) {
   .app {
+    max-width: 76rem;
     border-left: 1px solid var(--line);
     border-right: 1px solid var(--line);
   }
+}
+
+/* 集群运维页 */
+.ops-head-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.75rem;
+  flex-wrap: wrap;
+  margin-top: 0.5rem;
+}
+
+.ops-meta {
+  font-size: 0.82rem;
+}
+
+.ops-search {
+  max-width: 18rem;
+  flex: 1 1 12rem;
+}
+
+.ops-host-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(11rem, 1fr));
+  gap: 0.65rem;
+  margin-bottom: 1rem;
+}
+
+.ops-metric-card {
+  background: var(--surface);
+  border: 1px solid var(--line);
+  border-radius: var(--radius-sm);
+  padding: 0.8rem 0.95rem;
+  display: grid;
+  gap: 0.25rem;
+}
+
+.ops-metric-card .k {
+  font-size: 0.76rem;
+  color: var(--muted);
+}
+
+.ops-metric-card .v {
+  font-size: 1.25rem;
+  font-weight: 700;
+}
+
+.ops-metric-card .s {
+  font-size: 0.75rem;
+  color: var(--muted);
+}
+
+.ops-workers-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(19rem, 1fr));
+  gap: 0.75rem;
+  margin-bottom: 1rem;
+}
+
+.worker-card {
+  background: var(--surface);
+  border: 1px solid var(--line);
+  border-radius: var(--radius-sm);
+  padding: 0.9rem 1rem;
+  display: grid;
+  gap: 0.55rem;
+}
+
+.worker-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.5rem;
+}
+
+.worker-id {
+  font-weight: 700;
+  font-size: 0.98rem;
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+}
+
+.worker-meta {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.4rem 0.75rem;
+  font-size: 0.8rem;
+  color: var(--muted);
+}
+
+.slot-bar {
+  height: 6px;
+  border-radius: 999px;
+  background: #0f161f;
+  overflow: hidden;
+  border: 1px solid var(--line);
+}
+
+.slot-bar-fill {
+  height: 100%;
+  background: linear-gradient(90deg, var(--accent), var(--ok));
+  border-radius: 999px;
+  transition: width 0.25s ease;
+}
+
+.worker-actions {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.5rem;
+  margin-top: 0.15rem;
+}
+
+.ops-cap-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(14rem, 1fr));
+  gap: 0.65rem;
+  margin-bottom: 1rem;
+}
+
+.ops-audit-list {
+  list-style: none;
+  margin: 0.5rem 0 0;
+  padding: 0;
+  display: grid;
+  gap: 0.45rem;
+}
+
+.audit-row {
+  background: var(--surface);
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  padding: 0.6rem 0.8rem;
+  display: grid;
+  grid-template-columns: auto 1fr auto;
+  gap: 0.25rem 0.65rem;
+  align-items: center;
+  font-size: 0.82rem;
+}
+
+.audit-row .audit-act {
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  font-weight: 600;
+  color: var(--text);
+}
+
+.audit-row .audit-target {
+  color: var(--muted);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.audit-row .audit-time {
+  color: var(--muted);
+  font-size: 0.74rem;
+  white-space: nowrap;
+}
+
+.audit-row .audit-err {
+  grid-column: 1 / -1;
+  color: var(--bad);
+  font-size: 0.78rem;
+}
+
+#btn-follow-log.live {
+  border-color: var(--ok);
+  color: var(--ok);
 }
