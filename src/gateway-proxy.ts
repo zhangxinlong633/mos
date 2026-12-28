@@ -89,3 +89,13 @@ export function corsOrigin(requestOrigin: string | null, env: Env): string | nul
   }
   return gatewayHardened(env) ? null : "*";
 }
+
+/** 给网关响应补充基础安全头，防 MIME 嗅探、点击劫持与降级。 */
+export function applySecurityHeaders(headers: Headers, opts: { secure: boolean }): void {
+  if (!headers.has("x-content-type-options")) headers.set("x-content-type-options", "nosniff");
+  if (!headers.has("x-frame-options")) headers.set("x-frame-options", "SAMEORIGIN");
+  if (!headers.has("referrer-policy")) headers.set("referrer-policy", "no-referrer");
+  if (opts.secure && !headers.has("strict-transport-security")) {
+    headers.set("strict-transport-security", "max-age=31536000; includeSubDomains");
+  }
+}

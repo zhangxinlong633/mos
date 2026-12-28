@@ -41,7 +41,7 @@ import { capacityOverview } from "../src/capacity.ts";
 import { listWorkers } from "../src/client.ts";
 import { createGatewayLimiter, gatewayCaller } from "../src/gateway-limit.ts";
 import { mosFetch, mosScheme, mosTls } from "../src/tls-fetch.ts";
-import { corsOrigin, proxyTargetAllowed } from "../src/gateway-proxy.ts";
+import { applySecurityHeaders, corsOrigin, proxyTargetAllowed } from "../src/gateway-proxy.ts";
 
 const root = path.resolve(process.env.MOS_ROOT ?? path.join(import.meta.dir, ".."));
 const port = Number(process.env.CLIENT_PORT ?? "9780");
@@ -145,15 +145,27 @@ function hasPayload(body: string | null): boolean {
   return body !== null && body.length > 0;
 }
 
-async function cargoOf(rec: TaskRecord | null): Promise<{
+type CargoSummary = {
   record: boolean;
   result: boolean;
   files: number;
   filesOk: number;
   phrase: string;
-}> {
+};
+
+const CARGO_CACHE_TTL_MS = 30_000;
+const CARGO_CACHE_MAX = 500;
+const cargoCache = new Map<string, { at: number; value: CargoSummary }>();
+
+async function cargoOf(rec: TaskRecord | null): Promise<CargoSummary> {
   if (!rec) {
     return { record: false, result: false, files: 0, filesOk: 0, phrase: cargoLine({ record: false, result: false, files: 0, filesOk: 0 }) };
+  }
+  const cacheable = Boolean(rec.id && isVerified(rec) && inferState(rec) === "succeeded");
+  const now = Date.now();
+  if (cacheable) {
+    const hit = cargoCache.get(rec.id);
+    if (hit && now - hit.at < CARGO_CACHE_TTL_MS) return hit.value;
   }
   const fileRefs = Array.isArray(rec.files) ? rec.files : [];
   const resultP = (async () => {
@@ -174,13 +186,21 @@ async function cargoOf(rec: TaskRecord | null): Promise<{
     files: fileRefs.length,
     filesOk,
   });
-  return {
+  const value: CargoSummary = {
     record: true,
     result: resultOk,
     files: fileRefs.length,
     filesOk,
     phrase,
   };
+  if (cacheable && resultOk && filesOk === fileRefs.length) {
+    if (cargoCache.size >= CARGO_CACHE_MAX) {
+      const oldest = cargoCache.keys().next().value;
+      if (oldest) cargoCache.delete(oldest);
+    }
+    cargoCache.set(rec.id, { at: now, value });
+  }
+  return value;
 }
 
 async function readTaskRecord(id: string): Promise<TaskRecord | null> {
@@ -258,7 +278,26 @@ async function taskSummaryCounts(): Promise<Record<string, number>> {
   return counts;
 }
 
+const STATUS_TTL_MS = 2_000;
+let statusCache: { value: Awaited<ReturnType<typeof buildStatusFresh>>; at: number } | null = null;
+let statusFlight: Promise<Awaited<ReturnType<typeof buildStatusFresh>>> | null = null;
+
 async function buildStatus() {
+  const now = Date.now();
+  if (statusCache && now - statusCache.at < STATUS_TTL_MS) {
+    return statusCache.value;
+  }
+  if (statusFlight) return statusFlight;
+  statusFlight = buildStatusFresh().then((value) => {
+    statusCache = { value, at: Date.now() };
+    return value;
+  }).finally(() => {
+    statusFlight = null;
+  });
+  return statusFlight;
+}
+
+async function buildStatusFresh() {
   const token = env.STARDUST_TOKEN ?? "";
   const taskOrigin = serviceOrigin(env, "stardust");
   const [record, disk, task, queue, diskProbe] = await Promise.all([
@@ -526,18 +565,19 @@ const writeAudit = operator.audit;
 
 async function buildAudit(limit = 50) {
   const want = Math.max(1, Math.min(200, limit));
-  // 键按时间升序，先多扫一些再取尾部的最近若干条。
+  // 键按时间升序，先多扫一些再取尾部的最近若干条，并发读取避免 50 次串行 RTT。
   const keys = await scanRecordKeys(env, namespace, "audit/", 200).catch(() => [] as string[]);
-  const entries: AuditEntry[] = [];
-  for (const key of keys.slice(-want)) {
+  const slice = keys.slice(-want);
+  const rows = await Promise.all(slice.map(async (key) => {
     const raw = await getRecord(env, namespace, key).catch(() => null);
-    if (!raw) continue;
+    if (!raw) return null;
     try {
-      entries.push({ ...(JSON.parse(raw) as AuditEntry), key });
+      return { ...(JSON.parse(raw) as AuditEntry), key };
     } catch {
-      // 跳过坏记录
+      return null;
     }
-  }
+  }));
+  const entries = rows.filter((r): r is AuditEntry & { key: string } => r !== null);
   const sorted = sortAuditEntries(entries);
   return {
     namespace,
@@ -549,16 +589,16 @@ async function buildAudit(limit = 50) {
 
 async function buildNodes() {
   const keys = await scanRecordKeys(env, namespace, "node/", 50).catch(() => [] as string[]);
-  const nodes: NodeIdentity[] = [];
-  for (const key of keys) {
+  const rows = await Promise.all(keys.map(async (key) => {
     const raw = await getRecord(env, namespace, key).catch(() => null);
-    if (!raw) continue;
+    if (!raw) return null;
     try {
-      nodes.push(JSON.parse(raw) as NodeIdentity);
+      return JSON.parse(raw) as NodeIdentity;
     } catch {
-      // 旧格式（只有 id/os/arch）不算统一身份
+      return null;
     }
-  }
+  }));
+  const nodes = rows.filter((n): n is NodeIdentity => n !== null);
   return { namespace, nodes };
 }
 
@@ -633,7 +673,7 @@ function requestCaller(req: Request): string {
   return (env.MOS_CALLER || process.env.MOS_CALLER || process.env.MOS_ACTOR || "console").trim();
 }
 
-/** 跨域头按 MOS_CORS_ORIGINS 与是否加固决定，见 src/gateway-proxy.ts。 */
+/** 跨域头按 MOS_CORS_ORIGINS 与是否加固决定，并附加基础安全头。 */
 function withCors(req: Request, res: Response): Response {
   const origin = corsOrigin(req.headers.get("origin"), env);
   try {
@@ -643,6 +683,7 @@ function withCors(req: Request, res: Response): Response {
     } else {
       res.headers.delete("access-control-allow-origin");
     }
+    applySecurityHeaders(res.headers, { secure: isSecureRequest(req, gatewayScheme) });
   } catch {
     // 不可改的响应头：保持原样
   }
@@ -801,6 +842,7 @@ async function deleteTask(id: string, caller?: string) {
     }
   }
   const deletedRecord = await deleteRecord(env, namespace, `task/${id}`);
+  cargoCache.delete(id);
   return { id, cancelled, cancelError, deletedRecord };
 }
 
@@ -828,6 +870,7 @@ async function updateTask(id: string, patch: {
     };
   }
   await putRecord(env, namespace, `task/${id}`, JSON.stringify(next));
+  cargoCache.delete(id);
   return next;
 }
 
@@ -1385,6 +1428,7 @@ const server = Bun.serve({
       if (url.pathname === "/api/verify" && req.method === "POST") {
         const body = await req.json() as { id?: string };
         if (!body.id) return json({ error: "需要 id" }, 400);
+        cargoCache.delete(body.id);
         const result = await callOperate({ op: "verify", id: body.id }, caller);
         return json(result.body, result.status);
       }
@@ -1702,3 +1746,15 @@ for (const ip of lans) {
 console.log(`命名空间 ${namespace}`);
 if (gatewayToken) console.log("网关令牌已开启。探活 GET /health 与 GET /api/status 仍开放");
 else console.log("未设置 MOS_GATEWAY_TOKEN，网关不校验。生产要填上");
+
+let shuttingDown = false;
+function gracefulShutdown(signal: string) {
+  if (shuttingDown) return;
+  shuttingDown = true;
+  console.log(`收到 ${signal}，等待在途请求结束后优雅退出…`);
+  const forceTimer = setTimeout(() => process.exit(0), 5000);
+  forceTimer.unref();
+  Promise.resolve(server.stop(false)).finally(() => process.exit(0));
+}
+process.on("SIGTERM", () => gracefulShutdown("SIGTERM"));
+process.on("SIGINT", () => gracefulShutdown("SIGINT"));

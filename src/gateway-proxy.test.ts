@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import { corsOrigin, parsePortList, proxyTargetAllowed } from "./gateway-proxy.ts";
+import { applySecurityHeaders, corsOrigin, parsePortList, proxyTargetAllowed } from "./gateway-proxy.ts";
 
 describe("网关本机页代理", () => {
   const env = { RECORD_PORT: "9820", S3DFS_API_PORT: "9000", STARDUST_API_PORT: "9740" };
@@ -55,5 +55,18 @@ describe("网关跨域", () => {
     expect(corsOrigin("https://ops.example", env)).toBe("https://ops.example");
     expect(corsOrigin("https://evil.example", env)).toBeNull();
     expect(corsOrigin(null, env)).toBeNull();
+  });
+
+  test("安全响应头在 HTTPS 下自动附加 HSTS，明文下不误发", () => {
+    const h1 = new Headers();
+    applySecurityHeaders(h1, { secure: false });
+    expect(h1.get("x-content-type-options")).toBe("nosniff");
+    expect(h1.get("x-frame-options")).toBe("SAMEORIGIN");
+    expect(h1.get("referrer-policy")).toBe("no-referrer");
+    expect(h1.get("strict-transport-security")).toBeNull();
+
+    const h2 = new Headers();
+    applySecurityHeaders(h2, { secure: true });
+    expect(h2.get("strict-transport-security")).toContain("max-age=");
   });
 });

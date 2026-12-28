@@ -4,7 +4,6 @@ import { fileURLToPath } from "node:url";
 
 const appDir = path.dirname(fileURLToPath(import.meta.url));
 const monorepoRoot = path.resolve(appDir, "../..");
-const gateway = process.env.GATEWAY_ORIGIN ?? "http://127.0.0.1:9780";
 
 const nextConfig: NextConfig = {
   // 驾驶台 boot 绑定 DOM；Strict Mode 双挂载会漏绑或重复计时器。
@@ -16,12 +15,8 @@ const nextConfig: NextConfig = {
     root: monorepoRoot,
   },
   outputFileTracingRoot: monorepoRoot,
-  async rewrites() {
-    return [
-      { source: "/api/:path*", destination: `${gateway}/api/:path*` },
-      { source: "/proxy/:path*", destination: `${gateway}/proxy/:path*` },
-    ];
-  },
+  // /api/* 与 /proxy/* 由 src/proxy.ts 在运行时按 GATEWAY_ORIGIN / MOS_TLS 动态转发，
+  // 避免 next build 构建期把 http://127.0.0.1:9780 写死进 routes-manifest.json。
 };
 
 export default nextConfig;
