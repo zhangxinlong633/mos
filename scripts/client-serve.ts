@@ -5,6 +5,7 @@ import { readdir } from "node:fs/promises";
 import path from "node:path";
 import {
   cancelTask,
+  deleteFile,
   deleteRecord,
   getFile,
   getFileBytes,
@@ -12,6 +13,7 @@ import {
   getTask,
   getTaskLog,
   getTaskResult,
+  listFiles,
   listTasks,
   openClient,
   putFile,
@@ -19,6 +21,7 @@ import {
   s3dfsHealth,
   scanRecordKeys,
   serviceOrigin,
+  submitTask,
 } from "../src/client.ts";
 import { submitGuiLocal } from "../src/gui/submit.ts";
 import { wantGui, type Program } from "../src/place.ts";
@@ -26,7 +29,7 @@ import { handleWorkbench } from "./neo-workbench-api.ts";
 import { AuditEntry, formatAuditLine, sortAuditEntries } from "../src/audit.ts";
 import type { NodeIdentity } from "../src/node-identity.ts";
 import { cargoLine, taskStateLine } from "../src/status-view.ts";
-import { inferState, isVerified, type FileRef, type TaskRecord } from "../src/task-record.ts";
+import { buildTaskRecord, inferState, isVerified, jobOutputKeys, type FileRef, type TaskRecord } from "../src/task-record.ts";
 import { foldStardustStatus, type MosTaskState } from "../src/task-state.ts";
 import { gatewayAllowed } from "../src/gateway-auth.ts";
 import { parseBatchJobs } from "../src/submit-batch.ts";
@@ -1848,6 +1851,80 @@ const server = Bun.serve({
           if (payload.ui) payload.ui = publicUi(payload.ui, reqHost);
         }
         return json(result.body, result.status);
+      }
+      if (url.pathname === "/api/run-command" && req.method === "POST") {
+        let body: { shell?: string; name?: string; memoryMaxMb?: number; timeoutSec?: number; cpu?: number };
+        try {
+          body = await req.json() as { shell?: string; name?: string; memoryMaxMb?: number; timeoutSec?: number; cpu?: number };
+        } catch {
+          return json({ error: "请求体不是合法 JSON" }, 400);
+        }
+        const shell = (body?.shell ?? "").trim();
+        if (!shell || shell.length > 8192) return json({ error: "shell 命令不能为空且不超过 8192 字符" }, 400);
+        const slot = limiter.take(gatewayCaller(req.headers, srv.requestIP(req)?.address), 1);
+        if (!slot.ok) return tooBusy(slot.reason, slot.retryAfterSec);
+        try {
+          const timeoutSec = Math.max(5, Math.min(3600, Number(body.timeoutSec) || 60));
+          const memoryMaxMb = body.memoryMaxMb != null && Number(body.memoryMaxMb) > 0
+            ? Math.max(32, Math.min(65536, Math.round(Number(body.memoryMaxMb))))
+            : 256;
+          const cpu = body.cpu != null && Number(body.cpu) > 0 ? Math.min(64, Number(body.cpu)) : undefined;
+          const labelName = (body.name ?? "quick-run").trim().slice(0, 64) || "quick-run";
+          const idem = `quick:${caller}:${Date.now().toString(36)}:${Math.random().toString(36).slice(2, 8)}`;
+          const created = await submitTask(env, namespace, {
+            idempotencyKey: idem,
+            shell,
+            timeoutSec,
+            memoryMaxMb,
+            caller,
+            ...(cpu ? { env: { MOS_CPU: String(cpu) } } : {}),
+          });
+          const jobId = created.job?.id;
+          if (jobId) {
+            const rec = buildTaskRecord({
+              id: jobId,
+              program: labelName,
+              namespace,
+              caller,
+              outputs: jobOutputKeys(namespace, jobId),
+            });
+            await putRecord(env, namespace, `task/${jobId}`, JSON.stringify(rec)).catch(() => {});
+          }
+          await writeAudit({
+            action: "task.quick-run",
+            target: `task/${jobId || "unknown"}`,
+            ok: true,
+            detail: { by: caller, name: labelName, memoryMaxMb, timeoutSec },
+          }).catch(() => {});
+          invalidateTasksCache();
+          return json({ ok: true, job: created.job, created: created.created });
+        } catch (err) {
+          return json({ error: err instanceof Error ? err.message : String(err) }, 502);
+        } finally {
+          slot.release();
+        }
+      }
+      if (url.pathname === "/api/files/list" && req.method === "GET") {
+        const bucket = url.searchParams.get("bucket") || "files";
+        const prefix = url.searchParams.get("prefix") || "";
+        try {
+          const files = await listFiles(env, fileNs(bucket), bucket, prefix, 200);
+          return json({ namespace, bucket, files });
+        } catch (err) {
+          return json({ error: err instanceof Error ? err.message : String(err) }, 502);
+        }
+      }
+      if (url.pathname === "/api/files" && req.method === "DELETE") {
+        const bucket = url.searchParams.get("bucket") || "files";
+        const key = url.searchParams.get("key") || "";
+        if (!key || key.includes("..")) return json({ error: "需要合法 key" }, 400);
+        try {
+          const deleted = await deleteFile(env, fileNs(bucket), bucket, key);
+          await writeAudit({ action: "file.delete", target: `${bucket}/${key}`, ok: true, detail: { by: caller } }).catch(() => {});
+          return json({ ok: true, deleted, bucket, key });
+        } catch (err) {
+          return json({ error: err instanceof Error ? err.message : String(err) }, 502);
+        }
       }
       if (url.pathname === "/api/files" && req.method === "GET") {
         return json({ namespace, uploads: recentUploads });

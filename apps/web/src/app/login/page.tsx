@@ -57,51 +57,51 @@ export default function LoginPage() {
         justifyContent: "center",
         padding: "1.5rem",
         background:
-          "radial-gradient(90% 60% at 15% -10%, rgba(74, 163, 245, 0.16), transparent 55%), " +
-          "radial-gradient(80% 50% at 95% 0%, rgba(62, 207, 142, 0.10), transparent 50%), #0b1016",
-        color: "#eef3f8",
-        fontFamily: '"SF Pro Text", "PingFang SC", "Hiragino Sans GB", "Segoe UI", sans-serif',
+          "radial-gradient(75% 55% at 15% -5%, rgba(56, 189, 248, 0.14), transparent 60%), " +
+          "radial-gradient(60% 45% at 90% 5%, rgba(52, 211, 153, 0.08), transparent 55%), #080c12",
+        color: "#f1f5f9",
+        fontFamily: '"Inter", "SF Pro Text", "PingFang SC", system-ui, sans-serif',
       }}
     >
       <section
         style={{
           width: "100%",
           maxWidth: 400,
-          background: "#151d27",
-          border: "1px solid #243140",
-          borderRadius: 18,
-          padding: "2rem 1.75rem",
-          boxShadow: "0 18px 48px rgba(0, 0, 0, 0.36)",
+          background: "#111824",
+          border: "1px solid rgba(255,255,255,0.09)",
+          borderRadius: 16,
+          padding: "2rem 1.8rem",
+          boxShadow: "0 24px 60px rgba(0, 0, 0, 0.45)",
         }}
       >
-        <div style={{ marginBottom: "1.5rem" }}>
-          <div
+        <div style={{ display: "flex", alignItems: "center", gap: "0.65rem", marginBottom: "1.35rem" }}>
+          <span
             style={{
-              display: "inline-flex",
-              alignItems: "center",
-              gap: "0.45rem",
-              fontSize: "0.78rem",
-              color: "#4aa3f5",
-              background: "rgba(74, 163, 245, 0.14)",
-              border: "1px solid rgba(74, 163, 245, 0.28)",
-              padding: "0.2rem 0.65rem",
-              borderRadius: 999,
-              marginBottom: "0.85rem",
-              fontWeight: 600,
+              width: 34,
+              height: 34,
+              borderRadius: 10,
+              background: "linear-gradient(135deg, #38bdf8, #34d399)",
+              color: "#061018",
+              fontWeight: 800,
+              display: "grid",
+              placeItems: "center",
+              fontSize: "1rem",
             }}
           >
-            Matrix-OS
+            M
+          </span>
+          <div>
+            <h1 style={{ margin: 0, fontSize: "1.22rem", fontWeight: 700, letterSpacing: "-0.015em" }}>
+              Matrix-OS 控制台
+            </h1>
+            <p style={{ margin: "0.15rem 0 0", fontSize: "0.8rem", color: "#7c8ba1" }}>
+              登录以管理分布式节点、存储与作业
+            </p>
           </div>
-          <h1 style={{ margin: 0, fontSize: "1.4rem", fontWeight: 700, letterSpacing: "-0.01em" }}>
-            登录 Mos 控制台
-          </h1>
-          <p style={{ margin: "0.4rem 0 0", fontSize: "0.86rem", color: "#8b9aab" }}>
-            使用集群账号登录以管理任务、存储与节点。
-          </p>
         </div>
 
         <form onSubmit={onSubmit} style={{ display: "grid", gap: "1rem" }}>
-          <label style={{ display: "grid", gap: "0.4rem", fontSize: "0.85rem", color: "#c9d6e4" }}>
+          <label style={{ display: "grid", gap: "0.38rem", fontSize: "0.82rem", color: "#cbd5e1" }}>
             <span>用户名</span>
             <input
               value={name}
@@ -109,21 +109,21 @@ export default function LoginPage() {
               autoComplete="username"
               autoFocus
               disabled={busy}
-              placeholder="例如 admin"
+              placeholder="输入账号名称"
               style={{
                 width: "100%",
-                padding: "0.7rem 0.85rem",
-                borderRadius: 12,
-                border: "1px solid #2a394b",
-                background: "#0f161f",
-                color: "#eef3f8",
-                fontSize: "0.95rem",
+                padding: "0.68rem 0.85rem",
+                borderRadius: 10,
+                border: "1px solid rgba(255,255,255,0.14)",
+                background: "#0b1018",
+                color: "#f1f5f9",
+                fontSize: "0.92rem",
                 outline: "none",
               }}
             />
           </label>
 
-          <label style={{ display: "grid", gap: "0.4rem", fontSize: "0.85rem", color: "#c9d6e4" }}>
+          <label style={{ display: "grid", gap: "0.38rem", fontSize: "0.82rem", color: "#cbd5e1" }}>
             <span>密码</span>
             <input
               type="password"
@@ -134,12 +134,12 @@ export default function LoginPage() {
               placeholder="输入登录密码"
               style={{
                 width: "100%",
-                padding: "0.7rem 0.85rem",
-                borderRadius: 12,
-                border: "1px solid #2a394b",
-                background: "#0f161f",
-                color: "#eef3f8",
-                fontSize: "0.95rem",
+                padding: "0.68rem 0.85rem",
+                borderRadius: 10,
+                border: "1px solid rgba(255,255,255,0.14)",
+                background: "#0b1018",
+                color: "#f1f5f9",
+                fontSize: "0.92rem",
                 outline: "none",
               }}
             />
@@ -149,13 +149,12 @@ export default function LoginPage() {
             <div
               role="alert"
               style={{
-                padding: "0.65rem 0.85rem",
+                padding: "0.65rem 0.82rem",
                 borderRadius: 10,
-                background: "rgba(240, 113, 120, 0.14)",
-                border: "1px solid rgba(240, 113, 120, 0.35)",
-                color: "#f7a3a8",
-                fontSize: "0.85rem",
-                lineHeight: 1.45,
+                background: "rgba(251, 113, 133, 0.12)",
+                border: "1px solid rgba(251, 113, 133, 0.35)",
+                color: "#fda4af",
+                fontSize: "0.82rem",
               }}
             >
               {error}
@@ -166,19 +165,19 @@ export default function LoginPage() {
             type="submit"
             disabled={busy}
             style={{
-              marginTop: "0.25rem",
+              marginTop: "0.2rem",
               width: "100%",
-              padding: "0.78rem 1rem",
-              borderRadius: 12,
+              padding: "0.75rem 1rem",
+              borderRadius: 10,
               border: "none",
-              background: busy ? "#2e5f8f" : "#4aa3f5",
-              color: "#081018",
+              background: busy ? "#24698c" : "#38bdf8",
+              color: "#051018",
               fontWeight: 700,
-              fontSize: "0.95rem",
+              fontSize: "0.92rem",
               cursor: busy ? "not-allowed" : "pointer",
             }}
           >
-            {busy ? "正在验证…" : "登录"}
+            {busy ? "正在验证身份…" : "登录控制台"}
           </button>
         </form>
       </section>
