@@ -2,7 +2,7 @@
  * 网关本地账号和签名会话。打开 MOS_LOGIN=1 后，操作按登录的人记账。
  */
 import { createHmac, randomBytes, scryptSync, timingSafeEqual } from "node:crypto";
-import { getRecord, putRecord, scanRecordKeys, type SystemEnv } from "./client.ts";
+import { deleteRecord, getRecord, putRecord, scanRecordKeys, type SystemEnv } from "./client.ts";
 import { systemNamespace } from "./namespace.ts";
 
 export type UserRecord = {
@@ -55,6 +55,18 @@ export async function readUser(env: SystemEnv, name: string): Promise<UserRecord
 export async function listUsers(env: SystemEnv): Promise<string[]> {
   const keys = await scanRecordKeys(env, systemNamespace(env), "user/", 1000);
   return keys.map((key) => key.slice("user/".length)).filter(Boolean).sort();
+}
+
+export async function deleteUser(env: SystemEnv, name: string): Promise<boolean> {
+  return await deleteRecord(env, systemNamespace(env), userKey(checkUserName(name)));
+}
+
+export async function changePassword(env: SystemEnv, name: string, oldPassword: string, newPassword: string): Promise<UserRecord> {
+  const id = checkUserName(name);
+  if (!(await verifyPassword(env, id, oldPassword))) {
+    throw new Error("原密码不对");
+  }
+  return await putUser(env, id, newPassword);
 }
 
 export async function verifyPassword(env: SystemEnv, name: string, password: string): Promise<boolean> {

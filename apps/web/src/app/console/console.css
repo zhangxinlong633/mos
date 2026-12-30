@@ -1447,3 +1447,84 @@ button.tiny {
   border-color: var(--ok);
   color: var(--ok);
 }
+
+.ops-preflight-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(14rem, 1fr));
+  gap: 0.5rem;
+  margin-bottom: 1rem;
+}
+
+.pf-item {
+  background: var(--surface);
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  padding: 0.55rem 0.75rem;
+  display: flex;
+  align-items: flex-start;
+  gap: 0.5rem;
+  font-size: 0.8rem;
+}
+
+.pf-dot {
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  margin-top: 0.35rem;
+  flex-shrink: 0;
+}
+
+.pf-dot.ok { background: var(--ok); }
+.pf-dot.warn { background: var(--warn); }
+.pf-dot.blocker { background: var(--bad); }
+
+.pf-text { min-width: 0; }
+.pf-title { font-weight: 650; color: var(--text); }
+.pf-detail { color: var(--muted); font-size: 0.74rem; margin-top: 0.1rem; word-break: break-word; }
+
+.ops-panel {
+  margin-bottom: 1rem;
+  padding: 0.85rem 1rem;
+}
+
+.ops-inline-form {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(9rem, 1fr));
+  gap: 0.5rem;
+  margin-top: 0.6rem;
+  align-items: center;
+}
+
+.ops-inline-form input,
+.ops-inline-form select {
+  margin: 0;
+  min-height: 2.3rem;
+  padding: 0.4rem 0.65rem;
+  border-radius: 9px;
+  border: 1px solid var(--line);
+  background: #0f161f;
+  color: var(--text);
+  font-size: 0.84rem;
+}
+
+.ops-inline-form button {
+  margin: 0;
+  min-height: 2.3rem;
+  padding: 0.4rem 0.85rem;
+}
+
+.ops-row-actions {
+  display: flex;
+  align-items: center;
+  gap: 0.45rem;
+}
+
+.role-select {
+  margin: 0;
+  padding: 0.25rem 0.5rem;
+  border-radius: 8px;
+  border: 1px solid var(--line);
+  background: #0f161f;
+  color: var(--text);
+  font-size: 0.78rem;
+}

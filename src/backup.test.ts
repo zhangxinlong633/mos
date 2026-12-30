@@ -2,7 +2,7 @@ import { describe, expect, test } from "bun:test";
 import { mkdir, mkdtemp, readdir, rm, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
-import { createBackup, pruneBackups, restoreBackup, type BackupIO } from "./backup.ts";
+import { createBackup, listBackups, pruneBackups, restoreBackup, verifyBackup, type BackupIO } from "./backup.ts";
 import { buildTaskRecord, jobOutputKeys } from "./task-record.ts";
 
 function memoryIO() {
@@ -58,6 +58,15 @@ describe("完整备份与带校验恢复", () => {
 
       const manifest = await createBackup(dir, src.io, { systemNamespace: "mos-system", namespace: "mos" });
       expect(manifest.objects).toHaveLength(3);
+
+      const verified = await verifyBackup(dir);
+      expect(verified.ok).toBe(true);
+      expect(verified.objectsCount).toBe(3);
+      expect(verified.recordsCount).toBeGreaterThanOrEqual(4);
+      expect(verified.verifiedFiles).toBe(manifest.records.length + 3);
+
+      const listed = await listBackups(path.dirname(dir));
+      expect(listed.some((item) => item.name === path.basename(dir) && item.objectsCount === 3)).toBe(true);
 
       const dst = memoryIO();
       const restored = await restoreBackup(dir, dst.io);

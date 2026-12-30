@@ -1,6 +1,7 @@
 // Mos 控制台 API 网关（Bun）：聚合四分部，避免浏览器直连 CORS。UI 在 apps/web（Next）。
 import { hostname, loadavg, networkInterfaces } from "node:os";
 import { timingSafeEqual } from "node:crypto";
+import { readdir } from "node:fs/promises";
 import path from "node:path";
 import {
   cancelTask,
@@ -30,12 +31,20 @@ import { foldStardustStatus, type MosTaskState } from "../src/task-state.ts";
 import { gatewayAllowed } from "../src/gateway-auth.ts";
 import { parseBatchJobs } from "../src/submit-batch.ts";
 import { createOperator, type OperateRequest } from "../src/operator.ts";
-import { authzEnabled, GrantDenied, readGrant, requireGrant, type GrantRole } from "../src/grant.ts";
-import { clearSessionCookieHeader, isSecureRequest, loginEnabled, readSession, sessionCookieHeader, sessionFromRequest, signSession, verifyPassword } from "../src/login.ts";
+import { authzEnabled, checkNamespace, checkSubject, dropGrant, GrantDenied, listGrants, parseRole, readGrant, requireGrant, writeGrant, type GrantRole } from "../src/grant.ts";
+import { changePassword, clearSessionCookieHeader, deleteUser, isSecureRequest, listUsers, loginEnabled, putUser, readSession, sessionCookieHeader, sessionFromRequest, signSession, verifyPassword } from "../src/login.ts";
 import { createLoginLimiter } from "../src/login-limit.ts";
 import { renderMetrics } from "../src/metrics.ts";
 import { certDaysLeft, hostResourceStats } from "../src/alert-state.ts";
 import { summarizeWorkers } from "../src/worker-health.ts";
+import { createBackup, listBackups, pruneBackups, verifyBackup } from "../src/backup.ts";
+import { systemNamespace } from "../src/namespace.ts";
+import { readQuota, writeQuota, type Quota } from "../src/quota.ts";
+import { namespaceUsage } from "../src/usage.ts";
+import { evaluatePreflight } from "../src/preflight.ts";
+import { memberStore } from "../src/member-store.ts";
+import { pullMemberTable } from "../src/membership.ts";
+import { nodeFromWorker } from "../src/task-placement.ts";
 import { healthPlan } from "../src/health-plan.ts";
 import { searchTaskLogs } from "../src/logs.ts";
 import { capacityOverview } from "../src/capacity.ts";
@@ -1357,6 +1366,25 @@ const server = Bun.serve({
           ...(session ? { expiresAt: session.expiresAt } : {}),
         });
       }
+      if (url.pathname === "/api/me/password" && req.method === "POST") {
+        if (!session) return json({ error: "需要登录" }, 401);
+        let body: { oldPassword?: string; newPassword?: string };
+        try {
+          body = await req.json() as { oldPassword?: string; newPassword?: string };
+        } catch {
+          return json({ error: "请求体不是合法 JSON" }, 400);
+        }
+        if (!body?.oldPassword || !body?.newPassword) return json({ error: "需要 oldPassword 和 newPassword" }, 400);
+        try {
+          await changePassword(env, session.name, body.oldPassword, body.newPassword);
+          await writeAudit({ action: "auth.password", target: `user/${session.name}`, ok: true }).catch(() => {});
+          return json({ ok: true });
+        } catch (err) {
+          const msg = err instanceof Error ? err.message : String(err);
+          await writeAudit({ action: "auth.password", target: `user/${session.name}`, ok: false, error: msg }).catch(() => {});
+          return json({ error: msg }, 400);
+        }
+      }
       // 节点之间的滚动升级调用带集群共用的 STARDUST_TOKEN（浏览器拿不到），只对 /api/rollout/node 生效。
       const nodeCall = url.pathname === "/api/rollout/node" && nodeTokenMatches(req.headers.get("x-mos-node-token"), env.STARDUST_TOKEN ?? "");
       if (loginEnabled(env) && !session && !nodeCall && url.pathname !== "/api/status") {
@@ -1365,7 +1393,14 @@ const server = Bun.serve({
       const caller = session?.name || (nodeCall ? "mos-node" : requestCaller(req));
       if (authzEnabled(env) && !nodeCall && (url.pathname.startsWith("/api/") || url.pathname.startsWith("/proxy/"))) {
         const isWorkerDrain = /^\/api\/workers\/[^/]+\/drain$/.test(url.pathname);
-        const need: GrantRole = url.pathname === "/api/audit" || url.pathname === "/api/verify" || url.pathname === "/api/rollout/node" || isWorkerDrain
+        const isAdminOrBackup = url.pathname.startsWith("/api/admin/") || url.pathname === "/api/backups" || url.pathname.startsWith("/api/backups/");
+        const isQuotaWrite = url.pathname === "/api/quota" && req.method !== "GET";
+        const need: GrantRole = url.pathname === "/api/audit"
+          || url.pathname === "/api/verify"
+          || url.pathname === "/api/rollout/node"
+          || isWorkerDrain
+          || isAdminOrBackup
+          || isQuotaWrite
           ? "ops"
           : req.method === "GET" ? "read" : "submit";
         try {
@@ -1472,6 +1507,214 @@ const server = Bun.serve({
       }
       if (url.pathname === "/api/nodes" && req.method === "GET") {
         return json(await buildNodes());
+      }
+      if (url.pathname === "/api/programs" && req.method === "GET") {
+        const dir = path.join(root, "programs");
+        const entries = await readdir(dir, { withFileTypes: true }).catch(() => []);
+        const programs = (await Promise.all(entries
+          .filter((e) => e.isFile() && e.name.endsWith(".json"))
+          .map(async (e) => {
+            const rel = `programs/${e.name}`;
+            try {
+              const p = await Bun.file(path.join(dir, e.name)).json() as Program & { description?: string };
+              return {
+                name: p.name || e.name.replace(/\.json$/, ""),
+                path: rel,
+                description: typeof p.description === "string" ? p.description : "",
+                gui: wantGui(p),
+              };
+            } catch {
+              return null;
+            }
+          }))).filter((x): x is { name: string; path: string; description: string; gui: boolean } => x !== null)
+          .sort((a, b) => a.name.localeCompare(b.name));
+        return json({ programs });
+      }
+      if (url.pathname === "/api/preflight" && req.method === "GET") {
+        const token = env.STARDUST_TOKEN ?? "";
+        const [recordOk, disk, stardustOk, workers, members] = await Promise.all([
+          probe(`${serviceOrigin(env, "record")}/_dleveldb/chord/ping`).then((p) => p.ok),
+          s3dfsHealth(env),
+          probe(`${serviceOrigin(env, "stardust")}/health`, token ? { authorization: `Bearer ${token}` } : undefined).then((p) => p.ok),
+          listWorkers(env).catch(() => []),
+          pullMemberTable(memberStore(env), null).catch(() => null),
+        ]);
+        const diskBody = (disk.body && typeof disk.body === "object" ? disk.body : {}) as { lost?: number };
+        const aliveMos = workers.filter((w) => nodeFromWorker(w) !== null);
+        const maxSkewMs = workers.reduce((max, w) => Math.max(max, Math.abs(w.skewMs ?? 0)), 0);
+        const activeMembers = (members?.members ?? []).filter((m) => m.status === "active").length;
+        return json(evaluatePreflight({
+          mode: "prod",
+          env,
+          recordOk,
+          s3dfsOk: disk.ok,
+          s3dfsLost: Number(diskBody.lost ?? 0),
+          stardustOk,
+          aliveWorkers: aliveMos.length,
+          maxSkewMs,
+          memberCount: activeMembers,
+          tlsDaysLeft: env.MOS_TLS === "1" ? certDaysLeft(env.MOS_TLS_CERT) : undefined,
+        }));
+      }
+      if (url.pathname === "/api/quota" && req.method === "GET") {
+        const [quota, usage] = await Promise.all([
+          readQuota(env, namespace).catch(() => null),
+          namespaceUsage(env, namespace).catch(() => ({ running: 0, cpuHours: 0, gpuHours: 0, storageMiB: 0 })),
+        ]);
+        return json({ namespace, quota, usage });
+      }
+      if (url.pathname === "/api/quota" && req.method === "PUT") {
+        let body: Record<string, unknown>;
+        try {
+          body = await req.json() as Record<string, unknown>;
+        } catch {
+          return json({ error: "请求体不是合法 JSON" }, 400);
+        }
+        const next: Quota = {};
+        for (const key of ["concurrent", "cpuHours", "gpuHours", "storageMiB"] as const) {
+          const raw = body[key];
+          if (raw === undefined || raw === null || raw === "") continue;
+          const n = Number(raw);
+          if (!Number.isFinite(n) || n < 0) return json({ error: `配额项 ${key} 不合法` }, 400);
+          next[key] = n;
+        }
+        await writeQuota(env, namespace, next);
+        await writeAudit({ action: "quota.set", target: `quota/${namespace}`, ok: true, detail: { by: caller, quota: next } }).catch(() => {});
+        return json({ ok: true, namespace, quota: next });
+      }
+      if (url.pathname === "/api/admin/users" && req.method === "GET") {
+        const [names, grants] = await Promise.all([
+          listUsers(env).catch(() => [] as string[]),
+          listGrants(env).catch(() => []),
+        ]);
+        const grantMap = new Map(grants.map((g) => [g.subject, g.roles]));
+        const users = names.map((name) => ({
+          name,
+          role: grantMap.get(name)?.[namespace] ?? null,
+          roles: grantMap.get(name) ?? {},
+        }));
+        return json({ namespace, users, grants });
+      }
+      if (url.pathname === "/api/admin/users" && req.method === "POST") {
+        let body: { name?: string; password?: string; role?: string };
+        try {
+          body = await req.json() as { name?: string; password?: string; role?: string };
+        } catch {
+          return json({ error: "请求体不是合法 JSON" }, 400);
+        }
+        try {
+          const rec = await putUser(env, body.name ?? "", body.password ?? "");
+          let role: GrantRole | null = null;
+          if (body.role && body.role.trim()) {
+            role = parseRole(body.role.trim());
+            const current = (await readGrant(env, rec.name)) ?? { subject: rec.name, roles: {} };
+            current.roles[namespace] = role;
+            await writeGrant(env, current);
+          }
+          await writeAudit({ action: "user.upsert", target: `user/${rec.name}`, ok: true, detail: { by: caller, role } }).catch(() => {});
+          return json({ ok: true, name: rec.name, role });
+        } catch (err) {
+          return json({ error: err instanceof Error ? err.message : String(err) }, 400);
+        }
+      }
+      const adminUserDel = url.pathname.match(/^\/api\/admin\/users\/([^/]+)$/);
+      if (adminUserDel && req.method === "DELETE") {
+        const targetName = decodeURIComponent(adminUserDel[1]!);
+        try {
+          const clean = checkSubject(targetName);
+          if (clean === caller) return json({ error: "不能删除当前正在登录的账号" }, 400);
+          await deleteUser(env, clean);
+          await dropGrant(env, clean).catch(() => undefined);
+          await writeAudit({ action: "user.delete", target: `user/${clean}`, ok: true, detail: { by: caller } }).catch(() => {});
+          return json({ ok: true, name: clean });
+        } catch (err) {
+          return json({ error: err instanceof Error ? err.message : String(err) }, 400);
+        }
+      }
+      if (url.pathname === "/api/admin/grants" && req.method === "PUT") {
+        let body: { subject?: string; namespace?: string; role?: string };
+        try {
+          body = await req.json() as { subject?: string; namespace?: string; role?: string };
+        } catch {
+          return json({ error: "请求体不是合法 JSON" }, 400);
+        }
+        try {
+          const subject = checkSubject(body.subject ?? "");
+          const targetNs = checkNamespace(body.namespace || namespace);
+          const rawRole = (body.role ?? "").trim();
+          if (subject === caller && targetNs === namespace && rawRole !== "ops") {
+            return json({ error: "不能撤销自己当前命名空间的运维权限，避免锁死控制台" }, 400);
+          }
+          const current = (await readGrant(env, subject)) ?? { subject, roles: {} };
+          if (!rawRole) {
+            delete current.roles[targetNs];
+            if (Object.keys(current.roles).length) await writeGrant(env, current);
+            else await dropGrant(env, subject);
+          } else {
+            current.roles[targetNs] = parseRole(rawRole);
+            await writeGrant(env, current);
+          }
+          await writeAudit({ action: "grant.set", target: `grant/${subject}`, ok: true, detail: { by: caller, namespace: targetNs, role: rawRole || "none" } }).catch(() => {});
+          return json({ ok: true, subject, namespace: targetNs, role: rawRole || null });
+        } catch (err) {
+          return json({ error: err instanceof Error ? err.message : String(err) }, 400);
+        }
+      }
+      if (url.pathname === "/api/backups" && req.method === "GET") {
+        const backups = await listBackups(path.join(root, "var/backup"));
+        return json({ backups });
+      }
+      if (url.pathname === "/api/backups" && req.method === "POST") {
+        const backupRoot = path.join(root, "var/backup");
+        const name = new Date().toISOString().replace(/[:.]/g, "-");
+        const dest = path.join(backupRoot, name);
+        const manifest = await createBackup(
+          dest,
+          {
+            scanKeys: (ns, prefix, limit) => scanRecordKeys(env, ns, prefix, limit),
+            getRecord: (ns, key) => getRecord(env, ns, key),
+            putRecord: (ns, key, value) => putRecord(env, ns, key, value),
+            getObject: async (ns, bucket, key) => (await getFileBytes(env, ns, bucket, key))?.bytes ?? null,
+            putObject: async (ns, bucket, key, body) => { await putFile(env, ns, bucket, key, body); },
+          },
+          { systemNamespace: systemNamespace(env), namespace },
+        );
+        const pruned = await pruneBackups(backupRoot, 7).catch(() => ({ kept: [], removed: [] }));
+        await writeAudit({
+          action: "backup.create",
+          target: `backup/${name}`,
+          ok: true,
+          detail: { by: caller, objects: manifest.objects.length, removed: pruned.removed.length },
+        }).catch(() => {});
+        return json({
+          ok: true,
+          name,
+          createdAt: manifest.createdAt,
+          recordsCount: manifest.records.reduce((n, r) => n + r.count, 0),
+          objectsCount: manifest.objects.length,
+          removed: pruned.removed,
+        });
+      }
+      const backupVerifyMatch = url.pathname.match(/^\/api\/backups\/([^/]+)\/verify$/);
+      if (backupVerifyMatch && req.method === "POST") {
+        const name = decodeURIComponent(backupVerifyMatch[1]!);
+        if (!/^[A-Za-z0-9._-]{1,128}$/.test(name) || name === "." || name === "..") {
+          return json({ error: "备份目录名不合法" }, 400);
+        }
+        try {
+          const verified = await verifyBackup(path.join(root, "var/backup", name));
+          await writeAudit({
+            action: "backup.verify",
+            target: `backup/${name}`,
+            ok: true,
+            detail: { by: caller, verifiedFiles: verified.verifiedFiles },
+          }).catch(() => {});
+          return json({ name, ...verified });
+        } catch (err) {
+          const msg = err instanceof Error ? err.message : String(err);
+          await writeAudit({ action: "backup.verify", target: `backup/${name}`, ok: false, detail: { by: caller }, error: msg }).catch(() => {});
+          return json({ ok: false, name, error: msg }, 422);
+        }
       }
       if (url.pathname === "/api/workers" && req.method === "GET") {
         const workers = await listWorkers(env).catch(() => []);

@@ -74,9 +74,11 @@ const lines = [
   ...diff.resolve.map((r) => `[恢复] ${r.text}`),
 ];
 if (!lines.length) {
-  console.log(current.length ? `持续中 ${current.length} 条，未到提醒间隔。` : "没有告警。");
+  if (dryRun || process.stdout.isTTY) {
+    console.log(current.length ? `持续中 ${current.length} 条，未到提醒间隔。` : "没有告警。");
+  }
 } else {
-  console.log(lines.join("\n"));
+  console.log(`[${new Date(now).toISOString()}] ${lines.join(" | ")}`);
 }
 
 const hook = env.MOS_ALERT_WEBHOOK?.trim();

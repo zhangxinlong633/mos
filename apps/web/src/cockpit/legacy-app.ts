@@ -133,9 +133,19 @@ export function bootCockpit(): void {
   const artifactBody = mustEl<HTMLElement>("artifact-body");
   const btnFollowLog = mustEl<HTMLButtonElement>("btn-follow-log");
   const opsHostEl = mustEl<HTMLElement>("ops-host");
+  const opsPreflightEl = mustEl<HTMLElement>("ops-preflight");
+  const opsPreflightMetaEl = mustEl<HTMLElement>("ops-preflight-meta");
   const opsWorkersEl = mustEl<HTMLElement>("ops-workers");
   const opsWorkersMetaEl = mustEl<HTMLElement>("ops-workers-meta");
   const opsCapacityEl = mustEl<HTMLElement>("ops-capacity");
+  const opsQuotaEl = mustEl<HTMLElement>("ops-quota");
+  const opsQuotaMetaEl = mustEl<HTMLElement>("ops-quota-meta");
+  const opsQuotaForm = mustEl<HTMLFormElement>("ops-quota-form");
+  const opsUsersEl = mustEl<HTMLElement>("ops-users");
+  const opsUsersMetaEl = mustEl<HTMLElement>("ops-users-meta");
+  const opsUserForm = mustEl<HTMLFormElement>("ops-user-form");
+  const opsBackupsEl = mustEl<HTMLElement>("ops-backups");
+  const btnBackupNow = mustEl<HTMLButtonElement>("btn-backup-now");
   const opsAuditEl = mustEl<HTMLElement>("ops-audit");
   const opsAuditSearchEl = mustEl<HTMLInputElement>("ops-audit-search");
   const uploadsEl = mustEl<HTMLElement>("uploads");
@@ -1379,13 +1389,128 @@ export function bootCockpit(): void {
     renderOpsAudit();
   });
 
+  async function refreshPrograms() {
+    try {
+      const data = await api("/api/programs");
+      const list = Array.isArray(data?.programs) ? data.programs : [];
+      if (!list.length) return;
+      const sel = document.getElementById("program") as HTMLSelectElement | null;
+      if (!sel) return;
+      const cur = sel.value;
+      sel.innerHTML = list.map((p) => {
+        const tag = p.gui ? "GUI" : "批任务";
+        const label = p.description ? `${p.name} · ${p.description}` : `${p.name} · ${tag}`;
+        return `<option value="${escapeAttr(p.path)}">${escapeHtml(label)}</option>`;
+      }).join("");
+      if ([...sel.options].some((o) => o.value === cur)) sel.value = cur;
+    } catch {
+      // 保留默认清单
+    }
+  }
+
   async function refreshOps() {
-    const [workersRes, planRes, scaleRes, auditRes] = await Promise.allSettled([
+    const [workersRes, planRes, scaleRes, auditRes, pfRes, quotaRes, usersRes, backupsRes] = await Promise.allSettled([
       api("/api/workers"),
       api("/api/health-plan"),
       api("/api/scale"),
       api("/api/audit?limit=60"),
+      api("/api/preflight"),
+      api("/api/quota"),
+      api("/api/admin/users"),
+      api("/api/backups"),
     ]);
+
+    if (pfRes.status === "fulfilled") {
+      const pf = pfRes.value || {};
+      const items = Array.isArray(pf.items) ? pf.items : [];
+      opsPreflightMetaEl.textContent = pf.ready
+        ? `全部通过（阻塞 ${pf.blockers ?? 0} / 警告 ${pf.warnings ?? 0}）`
+        : `未通过（阻塞 ${pf.blockers ?? 0} / 警告 ${pf.warnings ?? 0}）`;
+      opsPreflightEl.classList.remove("muted");
+      opsPreflightEl.innerHTML = items.map((it) => `
+        <div class="pf-item">
+          <span class="pf-dot ${escapeAttr(it.level || "ok")}"></span>
+          <div class="pf-text">
+            <div class="pf-title">${escapeHtml(it.title || it.id)}</div>
+            <div class="pf-detail">${escapeHtml(it.detail || "")}</div>
+          </div>
+        </div>
+      `).join("");
+    } else {
+      opsPreflightEl.innerHTML = `<p class="muted">门禁自检暂不可用</p>`;
+    }
+
+    if (quotaRes.status === "fulfilled") {
+      const qData = quotaRes.value || {};
+      const q = qData.quota || {};
+      const u = qData.usage || {};
+      opsQuotaMetaEl.textContent = `命名空间 ${qData.namespace || "mos"}`;
+      opsQuotaEl.classList.remove("muted");
+      const fmtLim = (v) => (v != null ? String(v) : "不限");
+      opsQuotaEl.innerHTML = `
+        <div class="ops-metric-card"><span class="k">并发任务</span><span class="v">${escapeHtml(String(u.running ?? 0))} / ${escapeHtml(fmtLim(q.concurrent))}</span></div>
+        <div class="ops-metric-card"><span class="k">CPU 核时</span><span class="v">${escapeHtml(String(u.cpuHours ?? 0))} / ${escapeHtml(fmtLim(q.cpuHours))}</span></div>
+        <div class="ops-metric-card"><span class="k">GPU 时</span><span class="v">${escapeHtml(String(u.gpuHours ?? 0))} / ${escapeHtml(fmtLim(q.gpuHours))}</span></div>
+        <div class="ops-metric-card"><span class="k">存储 (MiB)</span><span class="v">${escapeHtml(String(u.storageMiB ?? 0))} / ${escapeHtml(fmtLim(q.storageMiB))}</span></div>
+      `;
+      (document.getElementById("q-concurrent") as HTMLInputElement).value = q.concurrent != null ? String(q.concurrent) : "";
+      (document.getElementById("q-cpu") as HTMLInputElement).value = q.cpuHours != null ? String(q.cpuHours) : "";
+      (document.getElementById("q-gpu") as HTMLInputElement).value = q.gpuHours != null ? String(q.gpuHours) : "";
+      (document.getElementById("q-storage") as HTMLInputElement).value = q.storageMiB != null ? String(q.storageMiB) : "";
+    } else {
+      opsQuotaEl.innerHTML = `<p class="muted">配额暂不可用</p>`;
+    }
+
+    if (usersRes.status === "fulfilled") {
+      const uData = usersRes.value || {};
+      const users = Array.isArray(uData.users) ? uData.users : [];
+      opsUsersMetaEl.textContent = `共 ${users.length} 个登录账号`;
+      opsUsersEl.classList.remove("muted");
+      opsUsersEl.innerHTML = users.length
+        ? users.map((u) => `
+          <li class="audit-row">
+            <span class="status-pill ${u.role === "ops" ? "ok" : u.role ? "live" : "dim"}">${escapeHtml(u.role || "未授权")}</span>
+            <div class="audit-target"><span class="audit-act">${escapeHtml(u.name)}</span></div>
+            <div class="ops-row-actions">
+              <select class="role-select" data-grant-subject="${escapeAttr(u.name)}">
+                <option value="" ${!u.role ? "selected" : ""}>无权限</option>
+                <option value="read" ${u.role === "read" ? "selected" : ""}>只读</option>
+                <option value="submit" ${u.role === "submit" ? "selected" : ""}>提交者</option>
+                <option value="ops" ${u.role === "ops" ? "selected" : ""}>运维</option>
+              </select>
+              <button type="button" class="ghost tiny" data-del-user="${escapeAttr(u.name)}">删除</button>
+            </div>
+          </li>
+        `).join("")
+        : `<li class="muted">暂无登录账号</li>`;
+    } else {
+      opsUsersEl.innerHTML = `<li class="muted">需要运维角色管理用户与权限</li>`;
+    }
+
+    if (backupsRes.status === "fulfilled") {
+      const list = Array.isArray(backupsRes.value?.backups) ? backupsRes.value.backups : [];
+      opsBackupsEl.classList.remove("muted");
+      opsBackupsEl.innerHTML = list.length
+        ? list.map((b) => {
+          const kb = Math.max(1, Math.round((b.totalObjectBytes || 0) / 1024));
+          return `
+            <li class="audit-row">
+              <span class="status-pill ${b.automatic ? "live" : "ok"}">${b.automatic ? "自动" : "基线"}</span>
+              <div class="audit-target">
+                <span class="audit-act">${escapeHtml(b.name)}</span>
+                · 记录 ${b.recordsCount ?? 0} · 对象 ${b.objectsCount ?? 0} (${kb} KiB)
+              </div>
+              <div class="ops-row-actions">
+                <span class="audit-time">${escapeHtml(fmtTime(b.createdAt))}</span>
+                <button type="button" class="ghost tiny" data-verify-backup="${escapeAttr(b.name)}">SHA-256 验真</button>
+              </div>
+            </li>
+          `;
+        }).join("")
+        : `<li class="muted">暂无备份</li>`;
+    } else {
+      opsBackupsEl.innerHTML = `<li class="muted">需要运维角色查看或执行备份</li>`;
+    }
 
     if (workersRes.status === "fulfilled") {
       const data = workersRes.value || {};
@@ -1478,6 +1603,123 @@ export function bootCockpit(): void {
       opsAuditEl.innerHTML = `<li class="muted" style="padding:0.5rem 0">需要运维角色查看审计记录（${escapeHtml(auditRes.reason?.message || "无权限")}）</li>`;
     }
   }
+
+  opsQuotaForm.addEventListener("submit", async (ev) => {
+    ev.preventDefault();
+    const numOrUndef = (id) => {
+      const v = (document.getElementById(id) as HTMLInputElement).value.trim();
+      return v === "" ? undefined : Number(v);
+    };
+    try {
+      await api("/api/quota", {
+        method: "PUT",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({
+          concurrent: numOrUndef("q-concurrent"),
+          cpuHours: numOrUndef("q-cpu"),
+          gpuHours: numOrUndef("q-gpu"),
+          storageMiB: numOrUndef("q-storage"),
+        }),
+      });
+      toast("配额已保存", "ok");
+      await refreshOps();
+    } catch (e) {
+      toast(e.message, "bad");
+    }
+  });
+
+  opsUserForm.addEventListener("submit", async (ev) => {
+    ev.preventDefault();
+    const nameEl = document.getElementById("u-name") as HTMLInputElement;
+    const passEl = document.getElementById("u-pass") as HTMLInputElement;
+    const roleEl = document.getElementById("u-role") as HTMLSelectElement;
+    if (!nameEl.value.trim() || !passEl.value) {
+      toast("请输入用户名和密码（至少 8 位）", "bad");
+      return;
+    }
+    try {
+      await api("/api/admin/users", {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ name: nameEl.value.trim(), password: passEl.value, role: roleEl.value }),
+      });
+      nameEl.value = "";
+      passEl.value = "";
+      toast("账号与角色已保存", "ok");
+      await refreshOps();
+    } catch (e) {
+      toast(e.message, "bad");
+    }
+  });
+
+  opsUsersEl.addEventListener("change", async (ev) => {
+    const sel = ev.target.closest("[data-grant-subject]") as HTMLSelectElement | null;
+    if (!sel) return;
+    const subject = sel.getAttribute("data-grant-subject");
+    if (!subject) return;
+    try {
+      await api("/api/admin/grants", {
+        method: "PUT",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ subject, role: sel.value }),
+      });
+      toast(`已更新 ${subject} 角色`, "ok");
+      await refreshOps();
+    } catch (e) {
+      toast(e.message, "bad");
+      await refreshOps();
+    }
+  });
+
+  opsUsersEl.addEventListener("click", async (ev) => {
+    const btn = ev.target.closest("[data-del-user]") as HTMLButtonElement | null;
+    if (!btn) return;
+    const name = btn.getAttribute("data-del-user");
+    if (!name || !confirm(`确认删除账号 ${name} 并撤销其全部权限？`)) return;
+    btn.disabled = true;
+    try {
+      await api(`/api/admin/users/${encodeURIComponent(name)}`, { method: "DELETE" });
+      toast(`已删除 ${name}`, "ok");
+      await refreshOps();
+    } catch (e) {
+      toast(e.message, "bad");
+      btn.disabled = false;
+    }
+  });
+
+  btnBackupNow.addEventListener("click", async () => {
+    btnBackupNow.disabled = true;
+    btnBackupNow.textContent = "备份中…";
+    try {
+      const res = await api("/api/backups", { method: "POST" });
+      toast(`备份完成：${res.name}（对象 ${res.objectsCount}）`, "ok");
+      await refreshOps();
+    } catch (e) {
+      toast(e.message, "bad");
+    } finally {
+      btnBackupNow.disabled = false;
+      btnBackupNow.textContent = "立即全量备份";
+    }
+  });
+
+  opsBackupsEl.addEventListener("click", async (ev) => {
+    const btn = ev.target.closest("[data-verify-backup]") as HTMLButtonElement | null;
+    if (!btn) return;
+    const name = btn.getAttribute("data-verify-backup");
+    if (!name) return;
+    btn.disabled = true;
+    btn.textContent = "校验中…";
+    try {
+      const res = await api(`/api/backups/${encodeURIComponent(name)}/verify`, { method: "POST" });
+      toast(`SHA-256 校验通过：${res.verifiedFiles} 个文件完好`, "ok");
+      btn.textContent = "校验通过";
+    } catch (e) {
+      toast(`校验失败：${e.message}`, "bad");
+      btn.textContent = "校验失败";
+    } finally {
+      btn.disabled = false;
+    }
+  });
 
   opsWorkersEl.addEventListener("click", async (ev) => {
     const btn = ev.target.closest("[data-drain-worker]");
@@ -2002,4 +2244,5 @@ export function bootCockpit(): void {
   refreshUploads().catch(() => {
     uploadsEl.innerHTML = `<li class="muted">上传列表暂不可用</li>`;
   });
+  refreshPrograms().catch(() => {});
 }
