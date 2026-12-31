@@ -25,11 +25,12 @@ import {
   type UsersResponse,
   type WorkersResponse,
 } from "./api";
+import { ModelsView } from "./ModelsView";
 import { ServicesAlertView } from "./ServicesAlertView";
 import { TaskDrawer } from "./TaskDrawer";
 import "./console.css";
 
-type NavSection = "overview" | "tasks" | "workspace" | "schedules" | "services" | "cluster" | "governance" | "audit" | "neo";
+type NavSection = "overview" | "tasks" | "workspace" | "schedules" | "models" | "services" | "cluster" | "governance" | "audit" | "neo";
 
 type ConfirmModal = {
   title: string;
@@ -677,6 +678,7 @@ export default function ConsoleApp() {
     tasks: { title: "任务中心", subtitle: "分布式作业全生命周期追踪、重跑与实时日志" },
     workspace: { title: "作业与文件", subtitle: "快速执行隔离命令、提交程序清单与 S3DFS 文件管理" },
     schedules: { title: "定时调度", subtitle: "分布式 Cron 周期与每日 UTC 定时任务管理" },
+    models: { title: "模型服务", subtitle: "在线部署 MLX/vLLM/GGUF 模型并对外提供 OpenAI 兼容 API 与密钥管控" },
     services: { title: "服务与警戒", subtitle: "长驻业务服务跨区自愈、全舰警戒联动抢占与硬实时双人审批" },
     cluster: { title: "节点与工人", subtitle: "在线工人状态、排空调度、容量水位与 14 项生产门禁" },
     governance: { title: "治理与灾备", subtitle: "命名空间配额、RBAC 账号权限、强制下线与 SHA-256 灾备快照" },
@@ -721,6 +723,9 @@ export default function ConsoleApp() {
           <button type="button" className={`mos-nav-item ${nav === "schedules" ? "active" : ""}`} onClick={() => chooseNav("schedules")}>
             <span className="mos-nav-left"><span className="mos-nav-ico">⏱</span><span>定时调度</span></span>
             {crons.length > 0 ? <span className="mos-nav-badge">{crons.length}</span> : null}
+          </button>
+          <button type="button" className={`mos-nav-item ${nav === "models" ? "active" : ""}`} onClick={() => chooseNav("models")}>
+            <span className="mos-nav-left"><span className="mos-nav-ico">🤖</span><span>模型服务</span></span>
           </button>
           <button type="button" className={`mos-nav-item ${nav === "services" ? "active" : ""}`} onClick={() => chooseNav("services")}>
             <span className="mos-nav-left"><span className="mos-nav-ico">🛰</span><span>服务与警戒</span></span>
@@ -1233,6 +1238,11 @@ export default function ConsoleApp() {
                   </div>
                 </div>
               </div>
+            ) : null}
+
+            {/* MODELS & OPENAI API SERVING */}
+            {nav === "models" ? (
+              <ModelsView showToast={showToast} />
             ) : null}
 
             {/* SERVICES & SHIP ALERT CONTROL */}

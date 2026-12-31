@@ -250,6 +250,61 @@ export type RtReleaseRecord = {
   at: string;
 };
 
+export type ModelEngine = "mlx-lm" | "llama-server" | "vllm" | "ollama" | "custom" | "builtin-echo";
+
+export type ModelReplicaStatus = {
+  id: string;
+  index: number;
+  endpoint: string;
+  port: number | null;
+  pid: number | null;
+  phase: "starting" | "ready" | "unhealthy" | "stopped" | "error";
+  restarts: number;
+  startedAt: string;
+  lastReadyAt: string | null;
+  lastError: string | null;
+  logs: string[];
+};
+
+export type ModelStatusView = {
+  spec: {
+    name: string;
+    namespace: string;
+    engine: ModelEngine;
+    source: { kind: "local" | "s3dfs" | "hf" | "ollama" | "url"; ref: string; bucket?: string };
+    adapterPath?: string;
+    replicas: number;
+    maxTokens?: number;
+    ctxSize?: number;
+    publicApi: boolean;
+    enabled: boolean;
+  };
+  readyReplicas: number;
+  totalReplicas: number;
+  phase: "ready" | "starting" | "degraded" | "stopped" | "error";
+  replicas: ModelReplicaStatus[];
+  stats: {
+    requests: number;
+    errors: number;
+    promptTokens: number;
+    completionTokens: number;
+    lastLatencyMs: number | null;
+    avgLatencyMs: number | null;
+  };
+};
+
+export type PublicModelApiKey = {
+  id: string;
+  name: string;
+  prefix: string;
+  namespace: string;
+  models: string[];
+  rpmLimit: number;
+  createdBy: string;
+  createdAt: string;
+  expiresAt?: string | null;
+};
+
 const NS_STORAGE_KEY = "mos.active.namespace";
 
 export function getActiveNamespace(): string {

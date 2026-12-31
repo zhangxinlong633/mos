@@ -67,6 +67,23 @@ import {
   verifyAndRecordRtRelease,
 } from "../src/service-store.ts";
 import type { ServiceSpec } from "../src/service-reconcile.ts";
+import {
+  cleanModelName,
+  ModelProcessManager,
+  type ModelDeploymentSpec,
+  type ModelEngine,
+  type ModelSourceKind,
+} from "../src/model-serving.ts";
+import {
+  createHybridModelKv,
+  createModelApiKey,
+  createModelApiKeyAuthorizer,
+  deleteModelSpec,
+  listModelApiKeys,
+  listModelSpecs,
+  revokeModelApiKey,
+  saveModelSpec,
+} from "../src/model-store.ts";
 import { healthPlan } from "../src/health-plan.ts";
 import { searchTaskLogs } from "../src/logs.ts";
 import { capacityOverview } from "../src/capacity.ts";
@@ -1233,6 +1250,30 @@ const serviceReconciler = startServiceReconciler(
   },
 );
 
+const modelKv = createHybridModelKv(env, namespace, path.join(root, "var/models-state.json"));
+const modelKeyAuth = createModelApiKeyAuthorizer(modelKv);
+const modelManager = new ModelProcessManager({
+  root,
+  basePort: Number(env.MOS_MODEL_PORT_BASE ?? process.env.MOS_MODEL_PORT_BASE ?? "18100") || 18100,
+  downloadS3: async (bucket, key) => {
+    const res = await getFileBytes(env, bucket, key);
+    return new Uint8Array(res.bytes);
+  },
+});
+
+// 启动时自动拉起已持久化且启用的在线模型
+void listModelSpecs(modelKv)
+  .then(async (specs) => {
+    for (const spec of specs) {
+      if (spec.enabled) {
+        await modelManager.deploy(spec).catch((err) => {
+          console.error(`自动拉起模型 ${spec.name} 失败:`, err instanceof Error ? err.message : err);
+        });
+      }
+    }
+  })
+  .catch(() => {});
+
 async function collectMetricsText(): Promise<string> {
   const now = Date.now();
   if (metricsCache && now - metricsCache.at < METRICS_TTL_MS) {
@@ -1310,6 +1351,67 @@ const server = Bun.serve({
     }
 
     try {
+      // 对外 OpenAI 兼容模型推理 API：支持独立 mos_sk_... 密钥、网关令牌或已登录控制台会话
+      if (
+        (url.pathname === "/v1/models" && req.method === "GET")
+        || ((url.pathname === "/v1/chat/completions" || url.pathname === "/v1/completions" || url.pathname === "/v1/embeddings") && req.method === "POST")
+      ) {
+        let inferBody: Record<string, unknown> | null = null;
+        if (req.method === "POST") {
+          try {
+            inferBody = await req.json() as Record<string, unknown>;
+          } catch {
+            return json({ error: { message: "请求体不是合法 JSON", type: "invalid_request_error" } }, 400);
+          }
+        }
+        const requestedModel = typeof inferBody?.model === "string" ? inferBody.model.trim() : undefined;
+        const authHeader = req.headers.get("authorization") ?? "";
+        const bearer = authHeader.replace(/^Bearer\s+/i, "").trim();
+        let allowedModels: string[] | null = null;
+        let apiActor = "anonymous";
+
+        if (bearer.startsWith("mos_sk_")) {
+          const checked = await modelKeyAuth.verify(authHeader, requestedModel);
+          if (!checked.ok) {
+            const headers: Record<string, string> = { "content-type": "application/json; charset=utf-8" };
+            if (checked.retryAfterSec) headers["retry-after"] = String(checked.retryAfterSec);
+            return new Response(
+              JSON.stringify({ error: { message: checked.error, type: checked.status === 429 ? "rate_limit_error" : "authentication_error" } }),
+              { status: checked.status, headers },
+            );
+          }
+          allowedModels = checked.key.models;
+          apiActor = `apikey:${checked.key.name}`;
+        } else if (gatewayToken && bearer && bearer.length === gatewayToken.length && timingSafeEqual(Buffer.from(bearer), Buffer.from(gatewayToken))) {
+          allowedModels = ["*"];
+          apiActor = "gateway-token";
+        } else {
+          const cookieSess = await verifyActiveSession(env, sessionFromRequest(req)).catch(() => null);
+          if (cookieSess) {
+            allowedModels = ["*"];
+            apiActor = cookieSess.name;
+          } else if (loginEnabled(env) || gatewayToken) {
+            return json({ error: { message: "需要有效的模型 API Key（Authorization: Bearer mos_sk_...）或登录会话", type: "authentication_error" } }, 401);
+          }
+        }
+
+        if (url.pathname === "/v1/models" && req.method === "GET") {
+          return json(modelManager.openAiModelsPayload(allowedModels));
+        }
+        const res = await modelManager.proxyInference(
+          url.pathname as "/v1/chat/completions" | "/v1/completions" | "/v1/embeddings",
+          inferBody ?? {},
+          { signal: req.signal },
+        );
+        void writeAudit({
+          action: "model.infer",
+          target: `model/${requestedModel ?? "unknown"}`,
+          ok: res.ok,
+          detail: { by: apiActor, endpoint: url.pathname, status: res.status, replica: res.headers.get("x-mos-replica") ?? undefined },
+        }).catch(() => {});
+        return res;
+      }
+
       if (!gatewayAllowed({
         method: req.method,
         pathname: url.pathname,
@@ -1456,6 +1558,8 @@ const server = Bun.serve({
           || url.pathname.startsWith("/api/services/")
           || url.pathname === "/api/alert-level"
           || url.pathname === "/api/rt-releases/verify"
+          || url.pathname === "/api/models"
+          || url.pathname.startsWith("/api/models/")
         ) && req.method !== "GET";
         const isQuickRunRestricted = url.pathname === "/api/run-command" && env.MOS_QUICK_RUN_SUBMIT?.trim() !== "1";
         const need: GrantRole = url.pathname === "/api/audit"
@@ -1847,6 +1951,142 @@ const server = Bun.serve({
           },
         }, caller);
         return json({ ok: out.result.approved, ...out }, out.result.approved ? 200 : 422);
+      }
+      if (url.pathname === "/api/models" && req.method === "GET") {
+        await modelManager.probeAll().catch(() => {});
+        return json({
+          models: modelManager.listStatuses(),
+          apiBase: `${gatewayScheme}://${reqHost}/v1`,
+        });
+      }
+      if (url.pathname === "/api/models" && req.method === "POST") {
+        let body: {
+          name?: string;
+          engine?: ModelEngine;
+          sourceKind?: ModelSourceKind;
+          sourceRef?: string;
+          sourceBucket?: string;
+          adapterPath?: string;
+          replicas?: number;
+          ctxSize?: number;
+          maxTokens?: number;
+          extraArgs?: string[];
+          command?: string[];
+          healthPath?: string;
+          upstreamModel?: string;
+          publicApi?: boolean;
+          enabled?: boolean;
+        };
+        try {
+          body = await req.json() as typeof body;
+        } catch {
+          return json({ error: "请求体不是合法 JSON" }, 400);
+        }
+        try {
+          const name = cleanModelName(body.name ?? "");
+          const engine: ModelEngine = body.engine ?? "mlx-lm";
+          const sourceKind: ModelSourceKind = body.sourceKind ?? "local";
+          const sourceRef = (body.sourceRef ?? "").trim();
+          if (!sourceRef && engine !== "builtin-echo") {
+            return json({ error: "请提供模型路径、S3DFS 键、模型名或外部上游 URL（sourceRef）" }, 400);
+          }
+          const nowIso = new Date().toISOString();
+          const spec = await saveModelSpec(modelKv, {
+            name,
+            namespace: reqNs,
+            engine,
+            source: {
+              kind: sourceKind,
+              ref: sourceRef || "builtin",
+              ...(body.sourceBucket?.trim() ? { bucket: body.sourceBucket.trim() } : {}),
+            },
+            ...(body.adapterPath?.trim() ? { adapterPath: body.adapterPath.trim() } : {}),
+            replicas: Number(body.replicas ?? 1),
+            ...(body.ctxSize ? { ctxSize: Number(body.ctxSize) } : {}),
+            ...(body.maxTokens ? { maxTokens: Number(body.maxTokens) } : {}),
+            ...(Array.isArray(body.extraArgs) ? { extraArgs: body.extraArgs.map(String) } : {}),
+            ...(Array.isArray(body.command) ? { command: body.command.map(String) } : {}),
+            ...(body.healthPath?.trim() ? { healthPath: body.healthPath.trim() } : {}),
+            ...(body.upstreamModel?.trim() ? { upstreamModel: body.upstreamModel.trim() } : {}),
+            publicApi: body.publicApi !== false,
+            enabled: body.enabled !== false,
+            createdAt: nowIso,
+            updatedAt: nowIso,
+          });
+          const status = await modelManager.deploy(spec);
+          await writeAudit({
+            action: "model.deploy",
+            target: `model/${spec.name}`,
+            ok: true,
+            detail: { by: caller, engine: spec.engine, source: spec.source, replicas: spec.replicas },
+          }).catch(() => {});
+          return json({ ok: true, model: status, apiBase: `${gatewayScheme}://${reqHost}/v1` }, 201);
+        } catch (err) {
+          return json({ error: err instanceof Error ? err.message : String(err) }, 400);
+        }
+      }
+      if (url.pathname === "/api/models/keys" && req.method === "GET") {
+        return json({ keys: await listModelApiKeys(modelKv) });
+      }
+      if (url.pathname === "/api/models/keys" && req.method === "POST") {
+        let body: { name?: string; models?: string[]; rpmLimit?: number; expiresInDays?: number };
+        try {
+          body = await req.json() as typeof body;
+        } catch {
+          return json({ error: "请求体不是合法 JSON" }, 400);
+        }
+        try {
+          const created = await createModelApiKey(modelKv, {
+            name: body.name ?? "external-client",
+            namespace: reqNs,
+            models: body.models,
+            rpmLimit: body.rpmLimit,
+            expiresInDays: body.expiresInDays,
+            createdBy: caller,
+          });
+          await writeAudit({
+            action: "model.apikey.create",
+            target: `apikey/${created.key.id}`,
+            ok: true,
+            detail: { by: caller, name: created.key.name, models: created.key.models, rpmLimit: created.key.rpmLimit },
+          }).catch(() => {});
+          return json({ ok: true, ...created }, 201);
+        } catch (err) {
+          return json({ error: err instanceof Error ? err.message : String(err) }, 400);
+        }
+      }
+      const modelKeyDel = url.pathname.match(/^\/api\/models\/keys\/([^/]+)$/);
+      if (modelKeyDel && req.method === "DELETE") {
+        const id = decodeURIComponent(modelKeyDel[1]!);
+        try {
+          await revokeModelApiKey(modelKv, id);
+          await writeAudit({ action: "model.apikey.revoke", target: `apikey/${id}`, ok: true, detail: { by: caller } }).catch(() => {});
+          return json({ ok: true, id });
+        } catch (err) {
+          return json({ error: err instanceof Error ? err.message : String(err) }, 400);
+        }
+      }
+      const modelRestartMatch = url.pathname.match(/^\/api\/models\/([^/]+)\/restart$/);
+      if (modelRestartMatch && req.method === "POST") {
+        const name = decodeURIComponent(modelRestartMatch[1]!);
+        const specs = await listModelSpecs(modelKv);
+        const spec = specs.find((s) => s.name === name);
+        if (!spec) return json({ error: `未找到模型 ${name}` }, 404);
+        const status = await modelManager.deploy(spec);
+        await writeAudit({ action: "model.restart", target: `model/${name}`, ok: true, detail: { by: caller } }).catch(() => {});
+        return json({ ok: true, model: status });
+      }
+      const modelDelMatch = url.pathname.match(/^\/api\/models\/([^/]+)$/);
+      if (modelDelMatch && req.method === "DELETE") {
+        const name = decodeURIComponent(modelDelMatch[1]!);
+        try {
+          await modelManager.stopModel(name);
+          await deleteModelSpec(modelKv, name);
+          await writeAudit({ action: "model.delete", target: `model/${name}`, ok: true, detail: { by: caller } }).catch(() => {});
+          return json({ ok: true, name });
+        } catch (err) {
+          return json({ error: err instanceof Error ? err.message : String(err) }, 400);
+        }
       }
       if (url.pathname === "/api/admin/users" && req.method === "GET") {
         const [names, grants] = await Promise.all([
@@ -2437,10 +2677,10 @@ function gracefulShutdown(signal: string) {
   if (shuttingDown) return;
   shuttingDown = true;
   serviceReconciler.stop();
-  console.log(`收到 ${signal}，等待在途请求结束后优雅退出…`);
+  console.log(`收到 ${signal}，正在优雅停止托管模型与在途请求…`);
   const forceTimer = setTimeout(() => process.exit(0), 5000);
   forceTimer.unref();
-  Promise.resolve(server.stop(false)).finally(() => process.exit(0));
+  Promise.allSettled([modelManager.stopAll(), Promise.resolve(server.stop(false))]).finally(() => process.exit(0));
 }
 process.on("SIGTERM", () => gracefulShutdown("SIGTERM"));
 process.on("SIGINT", () => gracefulShutdown("SIGINT"));

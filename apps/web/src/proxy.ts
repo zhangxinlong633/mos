@@ -15,6 +15,14 @@ function runtimeGatewayOrigin(): string {
  * 跨站请求在补令牌之前拒绝，并在运行时动态转发到 GATEWAY_ORIGIN（不再依赖构建期固化）。
  */
 export function proxy(req: NextRequest) {
+  const isExternalOpenAi = req.nextUrl.pathname.startsWith("/v1/");
+  const auth = req.headers.get("authorization") ?? "";
+  // 外部 OpenAI SDK / curl 携带 mos_sk_... 密钥访问 /v1/* 时，直接原样透传给 Mos Gateway 鉴权
+  if (isExternalOpenAi && /^Bearer\s+mos_sk_/i.test(auth.trim())) {
+    const dest = new URL(`${req.nextUrl.pathname}${req.nextUrl.search}`, runtimeGatewayOrigin());
+    return NextResponse.rewrite(dest, { request: { headers: new Headers(req.headers) } });
+  }
+
   const decision = gatewayProxyDecision({
     origin: req.headers.get("origin"),
     host: req.headers.get("host") ?? req.nextUrl.host,
@@ -33,5 +41,5 @@ export function proxy(req: NextRequest) {
 }
 
 export const config = {
-  matcher: ["/api/:path*", "/proxy/:path*"],
+  matcher: ["/api/:path*", "/proxy/:path*", "/v1/:path*"],
 };
