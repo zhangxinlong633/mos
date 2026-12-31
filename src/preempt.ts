@@ -18,6 +18,10 @@ export type PreemptRequest = {
   priority?: number;
   label?: string;
   limit?: number;
+  /** 战时/全舰紧急模式下允许跨命名空间抢占低优先级任务。 */
+  crossNamespace?: boolean;
+  /** 跨命名空间抢占时受保护的命名空间列表（不可被抢占，如核心维生/控台）。 */
+  protectedNamespaces?: string[];
 };
 
 /** 挑出可被抢占的运行中低优先级任务。 */
@@ -28,9 +32,11 @@ export function pickPreemptVictims(
 ): TaskRecord[] {
   if (limit <= 0) return [];
   const incomingPriority = effectivePriority(incoming.priority);
+  const protectedSet = new Set(incoming.protectedNamespaces ?? []);
   const eligible = candidates.filter((row) => {
     if (row.id === incoming.jobId) return false;
-    if (row.namespace !== incoming.namespace) return false;
+    if (!incoming.crossNamespace && row.namespace !== incoming.namespace) return false;
+    if (incoming.crossNamespace && protectedSet.has(row.namespace)) return false;
     if (row.requeuedAs) return false;
     if (inferState(row) !== "running") return false;
     if (incoming.label && row.label && row.label !== incoming.label) return false;

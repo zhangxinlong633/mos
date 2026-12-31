@@ -18,10 +18,20 @@ describe("3000 节点星际飞船全舰异构调度仿真", () => {
     expect(flat.rtosBlocked).toBeGreaterThan(0);
     expect(fed.rtosBlocked).toBe(flat.rtosBlocked);
 
-    // 成组 GPU 训练、数据就近、紧急抢占全部成功
+    // 成组 GPU 训练、数据就近、GPU 防误占与全船统一管控（RTOS 纳管、长驻服务自愈、Red Alert 跨部门抢占）全部通过
     expect(fed.gangGroupsSucceeded).toBe(fed.gangGroupsTotal);
     expect(fed.dataLocalHitPct).toBe(100);
-    expect(fed.preemptionVictimsEvicted).toBe(4);
+    expect(fed.gpuSpilloverTasks).toBe(0);
+    expect(flat.gpuSpilloverTasks).toBe(0);
+    expect(fed.preemptionVictimsEvicted).toBe(12);
+    expect(fed.unifiedControl.rtFirmwareApproved).toBe(true);
+    expect(fed.unifiedControl.rtManagedNodes).toBe(fed.rtosAirGapped);
+    expect(fed.unifiedControl.rtUnauthorizedBlocked).toBe(fed.rtosAirGapped);
+    expect(fed.unifiedControl.servicesInitialHealthy).toBe(fed.unifiedControl.servicesInitialDesired);
+    expect(fed.unifiedControl.redAlertAfterHealthy).toBe(fed.unifiedControl.redAlertDesired);
+    expect(fed.unifiedControl.redAlertHealed).toBeGreaterThan(0);
+    expect(fed.unifiedControl.redAlertScaledDown).toBeGreaterThan(0);
+    expect(fed.unifiedControl.redAlertProtectedUntouched).toBe(true);
 
     // 两舱失联战损下，跨舱重路由 100% 存活
     expect(fed.battleDamage.rerouteTasksSucceeded).toBe(fed.battleDamage.rerouteTasksSubmitted);

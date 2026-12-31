@@ -1,5 +1,5 @@
 import { createHash } from "node:crypto";
-import { explain, fits, needOf, wantWasm, type Node, type Program } from "./place.ts";
+import { explain, fits, needOf, softTaintPenalty, wantWasm, type Node, type Program } from "./place.ts";
 import type { Capacity } from "./resources.ts";
 
 export type WorkerHeartbeat = {
@@ -65,6 +65,9 @@ export function planPlacement(program: Program, nodes: Node[], key: string, dura
     const nearA = isNear(a) ? 1 : 0;
     const nearB = isNear(b) ? 1 : 0;
     if (nearA !== nearB) return nearB - nearA;
+    const penA = softTaintPenalty(program, a);
+    const penB = softTaintPenalty(program, b);
+    if (penA !== penB) return penA - penB;
     const hasFreeA = freeSlots(a) > 0 ? 1 : 0;
     const hasFreeB = freeSlots(b) > 0 ? 1 : 0;
     if (hasFreeA !== hasFreeB) return hasFreeB - hasFreeA;
@@ -83,12 +86,14 @@ export function planPlacement(program: Program, nodes: Node[], key: string, dura
   if (workers.length && program.resources) {
     const best = matches[0];
     const bestNear = isNear(best);
+    const bestPenalty = softTaintPenalty(program, best);
     const bestHasFree = freeSlots(best) > 0;
     const bestDuration = durationByNode[best.id];
     const topIndices: number[] = [];
     for (let i = 0; i < matches.length; i += 1) {
       const node = matches[i];
       if (isNear(node) !== bestNear) break;
+      if (softTaintPenalty(program, node) !== bestPenalty) break;
       if ((freeSlots(node) > 0) !== bestHasFree) break;
       // 若最优节点有历史耗时，显著慢于它的节点（> 1.5 倍）不进入同一优选层
       const d = durationByNode[node.id];

@@ -5,8 +5,13 @@
  * 紧急抢占以及两舱断电/断网战损下的真实调度耗时、热点瓶颈与生存率。
  */
 import { planGangPlacement } from "./gang.ts";
-import type { Node, Program } from "./place.ts";
-import { pickPreemptVictims } from "./preempt.ts";
+import { fits, type Node, type Program } from "./place.ts";
+import {
+  evaluateRtFirmwareRelease,
+  planAlertPreemption,
+  reconcileServices,
+  type ServiceSpec,
+} from "./service-reconcile.ts";
 import { planPlacement } from "./task-placement.ts";
 import { buildTaskRecord, jobOutputKeys, type TaskRecord } from "./task-record.ts";
 
@@ -83,10 +88,14 @@ export function buildStarshipFleet(bays = 12, scale = 1): SimServer[] {
         os: spec.os,
         arch: spec.arch,
         wasm: false,
+        zone: bay,
         capacity: { cpu: spec.cpu, memoryMiB: spec.memoryMiB, gpu: spec.gpu },
         remaining: { cpu: spec.cpu, memoryMiB: spec.memoryMiB, gpu: spec.gpu },
         load: { active: 0, slots: spec.slots },
         ...(spec.role === "storage-s3dfs" ? { block: `blk-${bay}` } : {}),
+        ...(spec.role === "bridge-gnc-rtos"
+          ? { taints: [{ key: "rt-deterministic", effect: "NoExecute" as const }] }
+          : {}),
       };
       servers.push({
         id,
@@ -244,9 +253,23 @@ export type TopologySimReport = {
   dataLocalHits: number;
   dataLocalTotal: number;
   dataLocalHitPct: number;
-  /** 无 GPU 需求的纯 CPU 任务落到了带 GPU 节点的数量（暴露当前缺少 GPU Taint/污点隔离）。 */
+  /** 无 GPU 需求的纯 CPU 任务落到了带 GPU 节点的数量（验证 GPU 软污点隔离是否生效）。 */
   gpuSpilloverTasks: number;
   preemptionVictimsEvicted: number;
+  /** 全船统一管控演练：长驻在线服务（WMS/人员设备分配/医疗/通讯）+ 硬实时双人审批发布 + Red Alert 跨部门抢占 */
+  unifiedControl: {
+    rtFirmwareApproved: boolean;
+    rtManagedNodes: number;
+    rtUnauthorizedBlocked: number;
+    servicesInitialHealthy: number;
+    servicesInitialDesired: number;
+    redAlertDesired: number;
+    redAlertAfterHealthy: number;
+    redAlertHealed: number;
+    redAlertScaledDown: number;
+    redAlertPreemptedCrossNs: number;
+    redAlertProtectedUntouched: boolean;
+  };
   planDurationTotalMs: number;
   planAvgMs: number;
   planP95Ms: number;
@@ -418,22 +441,113 @@ export function runTopologySimulation(
     }
   }
 
-  // 紧急抢占仿真：模拟高优先级防碰撞轨道计算（priority=-15）在满载舱段抢占低优先级后台任务
-  const runningRecords: TaskRecord[] = Array.from({ length: 24 }, (_, i) => ({
-    ...buildTaskRecord({
-      id: `bg-low-${i}`,
-      program: "fleet-cron-audit",
-      namespace: "mos",
-      outputs: jobOutputKeys("mos", `bg-low-${i}`),
-    }),
-    state: "running",
-    priority: i % 2 === 0 ? 10 : 5,
-    startedAt: 1_000_000 + i * 1000,
-  }));
-  const victims = pickPreemptVictims(
-    { jobId: "emergency-avoid-01", namespace: "mos", priority: -15, limit: 4 },
-    runningRecords,
+  // 全船统一管控演练 1：硬实时（rt-deterministic）统一签名双人审批 A/B 槽位发布 vs 未授权普通任务硬污点拦截
+  const rtNodes = fleet.filter((s) => s.role === "bridge-gnc-rtos").map((s) => s.node);
+  const rogueRtProg: Program = { name: "unsigned-dynamic-script", os: "rtos", arch: "rad750" };
+  const rtUnauthorizedBlocked = rtNodes.filter((n) => !fits(rogueRtProg, n)).length;
+  const rtRelease = evaluateRtFirmwareRelease(
+    {
+      id: "fw-gnc-eclss-2026.12",
+      version: "5.2.0-signed",
+      signature: "ed25519:starship-ca-verified-signature",
+      approvers: ["captain-cooper", "chief-engineer-brand"],
+      slot: "B",
+      program: {
+        name: "gnc-eclss-firmware",
+        os: "rtos",
+        arch: "rad750",
+        runtimeProfile: "rt-deterministic",
+        tolerations: [{ key: "rt-deterministic", effect: "NoExecute" }],
+      },
+    },
+    rtNodes,
   );
+
+  // 全船统一管控演练 2：6 大长驻业务服务（仓库 WMS、万人人员/设备分配、医疗、通讯、指挥、科研门户）统一纳管
+  const shipServices: ServiceSpec[] = [
+    {
+      name: "wms-inventory",
+      namespace: "ns/logistics",
+      replicas: bays,
+      stateful: true,
+      criticality: "essential",
+      program: { name: "wms-inventory-svc", os: "linux", arch: "amd64", runtimeProfile: "service", resources: { cpu: 4, memoryMiB: 8192 } },
+    },
+    {
+      name: "crew-equipment-alloc",
+      namespace: "ns/crew-med",
+      replicas: bays,
+      stateful: true,
+      criticality: "essential",
+      program: { name: "crew-alloc-svc", os: "linux", arch: "amd64", runtimeProfile: "service", resources: { cpu: 4, memoryMiB: 8192 } },
+    },
+    {
+      name: "medical-ehr",
+      namespace: "ns/crew-med",
+      replicas: Math.max(2, Math.round(bays / 2)),
+      stateful: true,
+      criticality: "essential",
+      program: { name: "medical-ehr-svc", os: "linux", arch: "amd64", runtimeProfile: "service", resources: { cpu: 4, memoryMiB: 8192 } },
+    },
+    {
+      name: "ship-comms-gw",
+      namespace: "ns/command",
+      replicas: bays,
+      criticality: "mission-critical",
+      program: { name: "ship-comms-svc", os: "linux", arch: "amd64", runtimeProfile: "service", resources: { cpu: 2, memoryMiB: 4096 } },
+    },
+    {
+      name: "command-console",
+      namespace: "ns/command",
+      replicas: Math.max(2, Math.round(bays / 2)),
+      criticality: "mission-critical",
+      program: { name: "command-console-svc", os: "linux", arch: "amd64", runtimeProfile: "service", resources: { cpu: 4, memoryMiB: 8192 } },
+    },
+    {
+      name: "science-model-hub",
+      namespace: "ns/science",
+      replicas: Math.max(2, Math.round(bays / 2)),
+      criticality: "sheddable",
+      alertReplicas: { "red-alert": 0 },
+      program: { name: "science-hub-svc", os: "linux", arch: "amd64", runtimeProfile: "service", resources: { cpu: 4, memoryMiB: 8192 } },
+    },
+  ];
+  const opsNodes = fleet.filter((s) => s.role === "ops-general" && !s.offline).map((s) => s.node);
+  const initialSvcPlan = reconcileServices(shipServices, [], opsNodes, "normal");
+
+  // 全船统一管控演练 3：Red Alert 跨部门紧急抢占（抢占科研/非关键运维，绝对保护维生与医疗命名空间）
+  const multiNsRunning: TaskRecord[] = [
+    ...Array.from({ length: 10 }, (_, i) => ({
+      ...buildTaskRecord({ id: `sci-bg-${i}`, program: "exoplanet-sim", namespace: "ns/science", outputs: jobOutputKeys("ns/science", `sci-bg-${i}`) }),
+      state: "running" as const,
+      priority: 10,
+      startedAt: 1_000_000 + i * 1000,
+    })),
+    ...Array.from({ length: 8 }, (_, i) => ({
+      ...buildTaskRecord({ id: `ops-bg-${i}`, program: "fleet-cron-audit", namespace: "ns/fleet-ops", outputs: jobOutputKeys("ns/fleet-ops", `ops-bg-${i}`) }),
+      state: "running" as const,
+      priority: 5,
+      startedAt: 1_050_000 + i * 1000,
+    })),
+    ...Array.from({ length: 3 }, (_, i) => ({
+      ...buildTaskRecord({ id: `eclss-core-${i}`, program: "eclss-bio-model", namespace: "ns/eclss", outputs: jobOutputKeys("ns/eclss", `eclss-core-${i}`) }),
+      state: "running" as const,
+      priority: 10,
+      startedAt: 1_080_000 + i * 1000,
+    })),
+    ...Array.from({ length: 3 }, (_, i) => ({
+      ...buildTaskRecord({ id: `med-core-${i}`, program: "med-triage-ai", namespace: "ns/crew-med", outputs: jobOutputKeys("ns/crew-med", `med-core-${i}`) }),
+      state: "running" as const,
+      priority: 10,
+      startedAt: 1_090_000 + i * 1000,
+    })),
+  ];
+  const victims = planAlertPreemption(
+    "red-alert",
+    { jobId: "red-alert-combat-damage-ctrl", namespace: "ns/combat", priority: -20, limit: 12 },
+    multiNsRunning,
+  );
+  const redAlertProtectedUntouched = victims.every((v) => v.namespace !== "ns/eclss" && v.namespace !== "ns/crew-med");
 
   // 战损演练：bay-04 与 bay-09 两整舱同时断电失联（约 16.7% 服务器瞬间离线）
   const damagedBays = bays >= 9 ? ["bay-04", "bay-09"] : [fleet[0]?.bay ?? "bay-01"];
@@ -445,6 +559,10 @@ export function runTopologySimulation(
       offlineServers += 1;
     }
   }
+
+  // 两舱断电 + 切入 Red Alert 后：长驻服务（WMS/人员设备分配/医疗/通讯/指挥）自动跨舱自愈，科研门户自动降载
+  const survivingOpsNodes = fleet.filter((s) => s.role === "ops-general" && !s.offline).map((s) => s.node);
+  const redAlertSvcPlan = reconcileServices(shipServices, initialSvcPlan.nextInstances, survivingOpsNodes, "red-alert");
 
   // 战损后立刻向受影响舱段对应的业务发起 60 件高优先级重路由任务
   const rerouteCount = 60;
@@ -523,6 +641,19 @@ export function runTopologySimulation(
     dataLocalHitPct: dataLocalTotal > 0 ? Number(((dataLocalHits / dataLocalTotal) * 100).toFixed(1)) : 0,
     gpuSpilloverTasks,
     preemptionVictimsEvicted: victims.length,
+    unifiedControl: {
+      rtFirmwareApproved: rtRelease.approved,
+      rtManagedNodes: rtRelease.matchedRtNodes,
+      rtUnauthorizedBlocked,
+      servicesInitialHealthy: initialSvcPlan.totalAfterHealthy,
+      servicesInitialDesired: initialSvcPlan.totalDesired,
+      redAlertDesired: redAlertSvcPlan.totalDesired,
+      redAlertAfterHealthy: redAlertSvcPlan.totalAfterHealthy,
+      redAlertHealed: redAlertSvcPlan.totalHealed,
+      redAlertScaledDown: redAlertSvcPlan.totalScaledDown,
+      redAlertPreemptedCrossNs: victims.length,
+      redAlertProtectedUntouched,
+    },
     planDurationTotalMs: Number(totalPlanMs.toFixed(1)),
     planAvgMs: Number((totalPlanMs / Math.max(1, planTimes.length)).toFixed(3)),
     planP95Ms: Number(p95(planTimes).toFixed(3)),

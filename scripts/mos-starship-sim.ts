@@ -29,7 +29,15 @@ function printReport(title: string, r: TopologySimReport) {
   console.log(`\n==================== ${title} ====================`);
   console.log(`服务器规模：总计 ${r.totalServers} 台（可调度算力/存储 ${r.schedulableServers} 台 · RTOS 物理隔离 ${r.rtosAirGapped} 台 · 控制面 ${r.controlPlaneNodes} 台）`);
   console.log(`任务调度：提交 ${r.workloadsSubmitted} 批 | RTOS 安全门禁拦截 ${r.rtosBlocked} 件 | 落点成功 ${r.tasksPlaced} 件 | 失败 ${r.tasksFailed} 件`);
-  console.log(`高级调度：GPU 成组训练 ${r.gangGroupsSucceeded}/${r.gangGroupsTotal} 组成功 | 数据就近命中 ${r.dataLocalHits}/${r.dataLocalTotal} (${r.dataLocalHitPct}%) | 紧急抢占驱逐 ${r.preemptionVictimsEvicted} 件低优任务 | 纯 CPU 任务误占 GPU 节点 ${r.gpuSpilloverTasks} 件`);
+  console.log(`高级调度：GPU 成组训练 ${r.gangGroupsSucceeded}/${r.gangGroupsTotal} 组成功 | 数据就近命中 ${r.dataLocalHits}/${r.dataLocalTotal} (${r.dataLocalHitPct}%) | 纯 CPU 误占 GPU 节点 ${r.gpuSpilloverTasks} 件`);
+  console.log(
+    `全船统一管控：硬实时签名双人审批纳管 ${r.unifiedControl.rtManagedNodes} 台（未授权硬污点拦截 ${r.unifiedControl.rtUnauthorizedBlocked} 台） | ` +
+    `6 大长驻服务(WMS/人员设备/医疗/通讯/指挥/科研) 初始 ${r.unifiedControl.servicesInitialHealthy}/${r.unifiedControl.servicesInitialDesired} 副本`,
+  );
+  console.log(
+    `Red Alert 联动：双舱战损后长驻服务自愈 ${r.unifiedControl.redAlertHealed} 副本至 ${r.unifiedControl.redAlertAfterHealthy}/${r.unifiedControl.redAlertDesired}（非关键科研自动降载 ${r.unifiedControl.redAlertScaledDown} 副本） | ` +
+    `跨部门抢占科研/运维 ${r.unifiedControl.redAlertPreemptedCrossNs} 件（维生/医疗受保护=${r.unifiedControl.redAlertProtectedUntouched ? "是" : "否"}）`,
+  );
   console.log(`算法耗时：总计 ${r.planDurationTotalMs} ms | 平均 ${r.planAvgMs} ms/次 | P95 ${r.planP95Ms} ms`);
   console.log(`控制面瓶颈：队列持有节点 ${r.queueHolders} 个 | 单热点队列 QPS ≈ ${r.queueHotspotQps} | 目录 CAS 争用风险：${r.catalogCasRisk === "critical" ? "高危（412 冲突风暴）" : "低（按舱分片隔离）"}`);
   console.log(`两舱战损演练：离线 ${r.battleDamage.damagedBays.join(", ")}（${r.battleDamage.offlineServers} 台） | 未受影响舱段 ${r.battleDamage.unaffectedBaysPct}% | 紧急重路由 ${r.battleDamage.rerouteTasksSucceeded}/${r.battleDamage.rerouteTasksSubmitted} 成功`);

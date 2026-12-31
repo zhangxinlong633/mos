@@ -15,11 +15,28 @@ export type GuiCapability = {
   rdp: boolean;
 };
 
+export type TaintEffect = "NoSchedule" | "PreferNoSchedule" | "NoExecute";
+
+export type NodeTaint = {
+  key: string;
+  value?: string;
+  effect: TaintEffect;
+};
+
+export type ProgramToleration = {
+  key: string;
+  value?: string;
+  effect?: TaintEffect;
+};
+
+export type RuntimeProfile = "rt-deterministic" | "service" | "batch" | "agent";
+
 export type Program = {
   name: string;
   os?: string;
   arch?: string;
   runtime?: string;
+  runtimeProfile?: RuntimeProfile;
   module?: string;
   command?: string[];
   resources?: Resources;
@@ -41,6 +58,8 @@ export type Program = {
   model?: string;
   tools?: string[];
   allowNamespace?: string;
+  /** 允许进入带污点隔离节点（如硬实时域、专用算力域）的容忍声明。 */
+  tolerations?: ProgramToleration[];
   /** 桌面 GUI；声明后按 uiTransport 与节点能力匹配。 */
   ui?: UiMode;
   uiTransport?: UiTransport;
@@ -59,6 +78,8 @@ export type Node = {
   rack?: string;
   zone?: string;
   block?: string;
+  /** 节点污点（如硬实时 NoExecute、专用硬件 NoSchedule/PreferNoSchedule）。 */
+  taints?: NodeTaint[];
 };
 
 export function hostOs(platform = process.platform): string {
@@ -104,7 +125,42 @@ export function nodeSupportsTransport(node: Node, transport: UiTransport): boole
   return false;
 }
 
-export function fits(program: Program, node: Node): boolean {
+export function toleratesTaint(tolerations: ProgramToleration[] | undefined, taint: NodeTaint): boolean {
+  if (!tolerations?.length) return false;
+  return tolerations.some((t) =>
+    (t.key === taint.key || t.key === "*") &&
+    (t.effect === undefined || t.effect === taint.effect) &&
+    (t.value === undefined || t.value === taint.value),
+  );
+}
+
+/** 返回阻断该程序进入此节点的首个硬污点（NoSchedule / NoExecute），无阻断返回 null。 */
+export function blockedByHardTaint(program: Program, node: Node): NodeTaint | null {
+  for (const taint of node.taints ?? []) {
+    if ((taint.effect === "NoSchedule" || taint.effect === "NoExecute") && !toleratesTaint(program.tolerations, taint)) {
+      return taint;
+    }
+  }
+  return null;
+}
+
+/** 软污点与 GPU 稀缺资源保护惩罚分：0 为最佳，分数越高越靠后，仅在无更好节点时才会兜底溢出。 */
+export function softTaintPenalty(program: Program, node: Node): number {
+  let penalty = 0;
+  for (const taint of node.taints ?? []) {
+    if (taint.effect === "PreferNoSchedule" && !toleratesTaint(program.tolerations, taint)) {
+      penalty += 1;
+    }
+  }
+  const wantsGpu = (program.resources?.gpu ?? 0) > 0;
+  const hasGpu = (node.capacity?.gpu ?? 0) > 0;
+  if (!wantsGpu && hasGpu && !toleratesTaint(program.tolerations, { key: "mos.gpu", effect: "PreferNoSchedule" })) {
+    penalty += 1;
+  }
+  return penalty;
+}
+
+function fitsIgnoringTaints(program: Program, node: Node): boolean {
   if (program.resources !== undefined) {
     validateResources(program.resources);
     if (!hasResources(node.capacity, program.resources)) return false;
@@ -120,6 +176,12 @@ export function fits(program: Program, node: Node): boolean {
   if (!osOk || !archOk) return false;
   if (wantWasm(program) && !node.wasm) return false;
   if (wantGui(program) && !nodeSupportsTransport(node, guiTransportOf(program))) return false;
+  return true;
+}
+
+export function fits(program: Program, node: Node): boolean {
+  if (!fitsIgnoringTaints(program, node)) return false;
+  if (blockedByHardTaint(program, node)) return false;
   return true;
 }
 
@@ -148,6 +210,14 @@ export function explain(program: Program, nodes: Node[]): string | null {
       return `这份程序 ${program.name} 要桌面 GUI。集群没有带 GUI 能力的节点，现在不能跑。\n当前节点：${here}。`;
     }
     return `这份程序 ${program.name} 要桌面 GUI（${t}）。集群里没有支持这种外送的节点，现在不能跑。\n当前节点：${here}。`;
+  }
+  const taintBlocked = nodes
+    .filter((node) => fitsIgnoringTaints(program, node))
+    .map((node) => blockedByHardTaint(program, node))
+    .filter((t): t is NodeTaint => t !== null);
+  if (taintBlocked.length > 0) {
+    const keys = [...new Set(taintBlocked.map((t) => `${t.key}${t.value ? `=${t.value}` : ""}:${t.effect}`))].join("、");
+    return `这份程序 ${program.name} 未声明对应污点容忍（${keys}），被隔离节点拒绝调度。\n当前节点：${here}。`;
   }
   const need = needOf(program);
   if (program.resources) {
