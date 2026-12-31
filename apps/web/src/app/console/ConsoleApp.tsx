@@ -8,8 +8,11 @@ import {
   fmtDuration,
   fmtTime,
   fmtUptime,
+  getActiveNamespace,
+  setActiveNamespace,
   type AuditEntry,
   type BackupItem,
+  type CronJobItem,
   type MeInfo,
   type PreflightReport,
   type ProgramInfo,
@@ -24,7 +27,7 @@ import {
 import { TaskDrawer } from "./TaskDrawer";
 import "./console.css";
 
-type NavSection = "overview" | "tasks" | "workspace" | "cluster" | "governance" | "audit" | "neo";
+type NavSection = "overview" | "tasks" | "workspace" | "schedules" | "cluster" | "governance" | "audit" | "neo";
 
 type ConfirmModal = {
   title: string;
@@ -112,6 +115,15 @@ export default function ConsoleApp() {
   const [auditEntries, setAuditEntries] = useState<AuditEntry[]>([]);
   const [programs, setPrograms] = useState<ProgramInfo[]>([]);
   const [files, setFiles] = useState<StoredFile[]>([]);
+  const [crons, setCrons] = useState<CronJobItem[]>([]);
+  const [cronId, setCronId] = useState("");
+  const [cronMode, setCronMode] = useState<"interval" | "daily">("interval");
+  const [cronInterval, setCronInterval] = useState(300);
+  const [cronDailyAt, setCronDailyAt] = useState("02:00");
+  const [cronWeekdays, setCronWeekdays] = useState(false);
+  const [cronShell, setCronShell] = useState("uname -n && date -u");
+  const [cronBusy, setCronBusy] = useState(false);
+  const [activeNs, setActiveNs] = useState("");
   const [refreshing, setRefreshing] = useState(false);
   const [toast, setToast] = useState<{ msg: string; kind: "ok" | "bad" | "" } | null>(null);
   const [selectedTaskId, setSelectedTaskId] = useState<string | null>(null);
@@ -221,6 +233,15 @@ export default function ConsoleApp() {
     if (bRes.status === "fulfilled") setBackups(bRes.value.backups ?? []);
   }, []);
 
+  const loadSchedules = useCallback(async () => {
+    try {
+      const res = await apiFetch<{ crons: CronJobItem[] }>("/api/cron");
+      setCrons(res.crons ?? []);
+    } catch {
+      setCrons([]);
+    }
+  }, []);
+
   const loadAudit = useCallback(async () => {
     try {
       const res = await apiFetch<{ entries: AuditEntry[] }>("/api/audit?limit=100");
@@ -235,6 +256,7 @@ export default function ConsoleApp() {
     try {
       const jobs: Promise<unknown>[] = [loadCore()];
       if (nav === "workspace") jobs.push(loadWorkspace());
+      if (nav === "schedules") jobs.push(loadSchedules());
       if (nav === "cluster") jobs.push(loadCluster());
       if (nav === "governance") jobs.push(loadGovernance());
       if (nav === "audit") jobs.push(loadAudit());
@@ -243,12 +265,14 @@ export default function ConsoleApp() {
     } finally {
       if (!quiet) setRefreshing(false);
     }
-  }, [nav, loadCore, loadWorkspace, loadCluster, loadGovernance, loadAudit, showToast]);
+  }, [nav, loadCore, loadWorkspace, loadSchedules, loadCluster, loadGovernance, loadAudit, showToast]);
 
   useEffect(() => {
+    setActiveNs(getActiveNamespace());
     void apiFetch<MeInfo>("/api/me")
       .then((info) => {
         setMe(info);
+        setActiveNs(info.namespace);
         void loadCore();
       })
       .catch(() => {});
@@ -257,10 +281,11 @@ export default function ConsoleApp() {
   useEffect(() => {
     if (!me) return;
     if (nav === "workspace") void loadWorkspace();
+    else if (nav === "schedules") void loadSchedules();
     else if (nav === "cluster") void loadCluster();
     else if (nav === "governance") void loadGovernance();
     else if (nav === "audit") void loadAudit();
-  }, [nav, me, loadWorkspace, loadCluster, loadGovernance, loadAudit]);
+  }, [nav, me, loadWorkspace, loadSchedules, loadCluster, loadGovernance, loadAudit]);
 
   useEffect(() => {
     if (!me) return;
@@ -483,6 +508,75 @@ export default function ConsoleApp() {
     }
   };
 
+  const handleSwitchNamespace = async (nextNs: string) => {
+    setActiveNamespace(nextNs);
+    setActiveNs(nextNs);
+    try {
+      const info = await apiFetch<MeInfo>("/api/me");
+      setMe(info);
+      await refreshAll(true);
+      showToast(`已切换命名空间：${nextNs}`, "ok");
+    } catch (e) {
+      showToast(e instanceof Error ? e.message : "切换命名空间失败", "bad");
+    }
+  };
+
+  const handleCreateCron = async (ev: FormEvent) => {
+    ev.preventDefault();
+    if (!cronShell.trim()) {
+      showToast("请输入定时执行的 Shell 命令", "bad");
+      return;
+    }
+    setCronBusy(true);
+    try {
+      await apiFetch("/api/cron", {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({
+          ...(cronId.trim() ? { id: cronId.trim() } : {}),
+          intervalSec: cronMode === "interval" ? cronInterval : 60,
+          dailyAt: cronMode === "daily" ? cronDailyAt : null,
+          weekdays: cronWeekdays,
+          shell: cronShell.trim(),
+        }),
+      });
+      setCronId("");
+      showToast("定时任务已创建", "ok");
+      await loadSchedules();
+    } catch (e) {
+      showToast(e instanceof Error ? e.message : "创建失败", "bad");
+    } finally {
+      setCronBusy(false);
+    }
+  };
+
+  const handleDeleteCron = (id: string) => {
+    setConfirmModal({
+      title: `删除定时任务 ${id}`,
+      body: `确认移除定时调度 ${id}？后续将不再按计划自动派发任务。`,
+      danger: true,
+      confirmLabel: "删除定时任务",
+      onConfirm: async () => {
+        await apiFetch(`/api/cron/${encodeURIComponent(id)}`, { method: "DELETE" });
+        showToast(`已删除定时任务 ${id}`, "ok");
+        await loadSchedules();
+      },
+    });
+  };
+
+  const handleRevokeUser = (name: string) => {
+    setConfirmModal({
+      title: `强制下线 ${name}`,
+      body: `递增 ${name} 的会话版本号（tokenVersion），该账号在所有设备上已签发的 Cookie 将立刻失效。`,
+      danger: true,
+      confirmLabel: "立即踢下线",
+      onConfirm: async () => {
+        await apiFetch(`/api/admin/users/${encodeURIComponent(name)}/revoke`, { method: "POST" });
+        showToast(`已强制下线 ${name}`, "ok");
+      },
+    });
+  };
+
   const handleDeleteUser = (name: string) => {
     setConfirmModal({
       title: `删除账号 ${name}`,
@@ -577,8 +671,9 @@ export default function ConsoleApp() {
     overview: { title: "集群总览", subtitle: "实时四分部健康、任务分布与主机资源遥测" },
     tasks: { title: "任务中心", subtitle: "分布式作业全生命周期追踪、重跑与实时日志" },
     workspace: { title: "作业与文件", subtitle: "快速执行隔离命令、提交程序清单与 S3DFS 文件管理" },
+    schedules: { title: "定时调度", subtitle: "分布式 Cron 周期与每日 UTC 定时任务管理" },
     cluster: { title: "节点与工人", subtitle: "在线工人状态、排空调度、容量水位与 14 项生产门禁" },
-    governance: { title: "治理与灾备", subtitle: "命名空间配额、RBAC 账号权限与 SHA-256 灾备快照" },
+    governance: { title: "治理与灾备", subtitle: "命名空间配额、RBAC 账号权限、强制下线与 SHA-256 灾备快照" },
     audit: { title: "安全审计", subtitle: "认证、授权、调度与运维动作完整可追溯流" },
     neo: { title: "Neo AI 助手", subtitle: "自然语言巡检、排障与任务编排" },
   };
@@ -616,6 +711,10 @@ export default function ConsoleApp() {
           </button>
           <button type="button" className={`mos-nav-item ${nav === "workspace" ? "active" : ""}`} onClick={() => chooseNav("workspace")}>
             <span className="mos-nav-left"><span className="mos-nav-ico">⚡</span><span>作业与文件</span></span>
+          </button>
+          <button type="button" className={`mos-nav-item ${nav === "schedules" ? "active" : ""}`} onClick={() => chooseNav("schedules")}>
+            <span className="mos-nav-left"><span className="mos-nav-ico">⏱</span><span>定时调度</span></span>
+            {crons.length > 0 ? <span className="mos-nav-badge">{crons.length}</span> : null}
           </button>
           <button type="button" className={`mos-nav-item ${nav === "neo" ? "active" : ""}`} onClick={() => chooseNav("neo")}>
             <span className="mos-nav-left"><span className="mos-nav-ico">✦</span><span>Neo 助手</span></span>
@@ -662,7 +761,19 @@ export default function ConsoleApp() {
             <div>
               <h1 className="mos-page-title">{sectionMeta[nav].title}</h1>
             </div>
-            <span className="mos-ns-pill">{me?.namespace || status?.namespace || "mos"}</span>
+            {(me?.namespaces?.length ?? 0) > 1 ? (
+              <select
+                className="select mono"
+                style={{ width: "auto", height: 28, padding: "0.1rem 0.55rem", fontSize: "0.75rem", color: "var(--accent)", borderColor: "var(--accent-border)" }}
+                value={activeNs || me?.namespace || "mos"}
+                onChange={(e) => void handleSwitchNamespace(e.target.value)}
+                title="切换当前命名空间"
+              >
+                {(me?.namespaces ?? []).map((ns) => <option key={ns} value={ns}>{ns}</option>)}
+              </select>
+            ) : (
+              <span className="mos-ns-pill">{me?.namespace || status?.namespace || "mos"}</span>
+            )}
           </div>
           <div className="mos-topbar-right">
             <button type="button" className="btn btn-sm btn-ghost" disabled={refreshing} onClick={() => void refreshAll(false)}>
@@ -1019,6 +1130,88 @@ export default function ConsoleApp() {
               </div>
             ) : null}
 
+            {/* SCHEDULES (CRON) */}
+            {nav === "schedules" ? (
+              <div className="grid-2">
+                <div className="card">
+                  <div className="card-head">
+                    <div>
+                      <h2 className="card-title">新建分布式定时任务</h2>
+                      <span className="card-sub">由集群多节点协同触发，按幂等槽位防重复执行</span>
+                    </div>
+                  </div>
+                  <form onSubmit={handleCreateCron} style={{ display: "grid", gap: "0.85rem" }}>
+                    <label className="field">
+                      <span className="field-label">定时任务 ID（可选）</span>
+                      <input className="input mono" value={cronId} onChange={(e) => setCronId(e.target.value)} placeholder="例如 nightly-health-check" />
+                    </label>
+                    <div className="seg-tabs">
+                      <button type="button" className={`seg-tab ${cronMode === "interval" ? "active" : ""}`} onClick={() => setCronMode("interval")}>固定周期 (秒)</button>
+                      <button type="button" className={`seg-tab ${cronMode === "daily" ? "active" : ""}`} onClick={() => setCronMode("daily")}>每日定时 (UTC)</button>
+                    </div>
+                    {cronMode === "interval" ? (
+                      <label className="field">
+                        <span className="field-label">执行间隔（秒，1 – 86400）</span>
+                        <input className="input mono" type="number" min={10} max={86400} value={cronInterval} onChange={(e) => setCronInterval(Number(e.target.value) || 60)} />
+                      </label>
+                    ) : (
+                      <label className="field">
+                        <span className="field-label">每日触发时间（UTC HH:MM）</span>
+                        <input className="input mono" value={cronDailyAt} onChange={(e) => setCronDailyAt(e.target.value)} placeholder="02:00" />
+                      </label>
+                    )}
+                    <label style={{ display: "flex", alignItems: "center", gap: "0.45rem", fontSize: "0.82rem", color: "var(--text-2)" }}>
+                      <input type="checkbox" checked={cronWeekdays} onChange={(e) => setCronWeekdays(e.target.checked)} />
+                      <span>仅工作日运行（跳过 UTC 周六/周日）</span>
+                    </label>
+                    <label className="field">
+                      <span className="field-label">执行命令 (Shell)</span>
+                      <textarea className="textarea" value={cronShell} onChange={(e) => setCronShell(e.target.value)} />
+                    </label>
+                    <button type="submit" className="btn btn-primary" disabled={cronBusy}>
+                      {cronBusy ? "创建中…" : "⏱ 保存定时任务"}
+                    </button>
+                  </form>
+                </div>
+
+                <div className="card">
+                  <div className="card-head">
+                    <div>
+                      <h2 className="card-title">生效中的定时任务</h2>
+                      <span className="card-sub">共 {crons.length} 条规则</span>
+                    </div>
+                    <button type="button" className="btn btn-sm btn-ghost" onClick={() => void loadSchedules()}>刷新</button>
+                  </div>
+                  <div className="table-wrap">
+                    <table className="mos-table">
+                      <thead>
+                        <tr><th>ID</th><th>计划</th><th>命令 / 程序</th><th>上次触发</th><th>操作</th></tr>
+                      </thead>
+                      <tbody>
+                        {crons.map((c) => (
+                          <tr key={c.id}>
+                            <td className="mono" style={{ fontWeight: 600 }}>{c.id}</td>
+                            <td className="mono">
+                              {c.dailyAt ? `每日 ${c.dailyAt} UTC` : `每 ${c.intervalSec}s`}
+                              {c.weekdays ? " · 工作日" : ""}
+                            </td>
+                            <td className="mono text-muted" style={{ maxWidth: 220, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>
+                              {c.shell || c.program || c.command?.join(" ") || "—"}
+                            </td>
+                            <td className="mono text-muted">{c.lastRunAt ? fmtTime(new Date(c.lastRunAt).toISOString()) : "尚未运行"}</td>
+                            <td>
+                              <button type="button" className="btn btn-sm btn-danger" onClick={() => handleDeleteCron(c.id)}>删除</button>
+                            </td>
+                          </tr>
+                        ))}
+                        {crons.length === 0 ? <tr><td colSpan={5} className="text-muted">暂无定时任务</td></tr> : null}
+                      </tbody>
+                    </table>
+                  </div>
+                </div>
+              </div>
+            ) : null}
+
             {/* CLUSTER */}
             {nav === "cluster" ? (
               <>
@@ -1168,9 +1361,12 @@ export default function ConsoleApp() {
                                 </select>
                               </td>
                               <td>
-                                <button type="button" className="btn btn-sm btn-danger" disabled={u.name === me?.name} onClick={() => handleDeleteUser(u.name)}>
-                                  删除
-                                </button>
+                                <div style={{ display: "flex", gap: "0.35rem" }}>
+                                  <button type="button" className="btn btn-sm btn-ghost" onClick={() => handleRevokeUser(u.name)}>踢下线</button>
+                                  <button type="button" className="btn btn-sm btn-danger" disabled={u.name === me?.name} onClick={() => handleDeleteUser(u.name)}>
+                                    删除
+                                  </button>
+                                </div>
                               </td>
                             </tr>
                           ))}

@@ -1,0 +1,10 @@
+[Unit]
+Description=Mos 每周历史任务与审计归档定时器
+
+[Timer]
+OnCalendar=Sun *-*-* 04:15:00
+RandomizedDelaySec=15min
+Persistent=true
+
+[Install]
+WantedBy=timers.target

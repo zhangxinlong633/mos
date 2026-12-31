@@ -5,8 +5,21 @@ export type MeInfo = {
   loginRequired: boolean;
   name: string;
   namespace: string;
+  defaultNamespace?: string;
+  namespaces?: string[];
   role: "read" | "submit" | "ops" | null;
   expiresAt?: number;
+};
+
+export type CronJobItem = {
+  id: string;
+  intervalSec: number;
+  shell: string | null;
+  command: string[] | null;
+  program: string | null;
+  lastRunAt: number;
+  dailyAt?: string | null;
+  weekdays?: boolean;
 };
 
 export type PlaneInfo = {
@@ -181,8 +194,26 @@ export type StoredFile = {
   lastModified: string;
 };
 
+const NS_STORAGE_KEY = "mos.active.namespace";
+
+export function getActiveNamespace(): string {
+  if (typeof window === "undefined") return "";
+  return localStorage.getItem(NS_STORAGE_KEY) || "";
+}
+
+export function setActiveNamespace(ns: string): void {
+  if (typeof window === "undefined") return;
+  if (ns.trim()) localStorage.setItem(NS_STORAGE_KEY, ns.trim());
+  else localStorage.removeItem(NS_STORAGE_KEY);
+}
+
 export async function apiFetch<T = unknown>(url: string, init: RequestInit = {}): Promise<T> {
-  const res = await fetch(url, { credentials: "include", ...init });
+  const headers = new Headers(init.headers);
+  const activeNs = getActiveNamespace();
+  if (activeNs && !headers.has("x-mos-namespace")) {
+    headers.set("x-mos-namespace", activeNs);
+  }
+  const res = await fetch(url, { credentials: "include", ...init, headers });
   if (res.status === 401 && !url.startsWith("/api/login")) {
     if (typeof window !== "undefined") window.location.replace("/login");
     throw new Error("会话已失效，正在前往登录");

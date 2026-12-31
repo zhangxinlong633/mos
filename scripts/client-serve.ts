@@ -5,6 +5,7 @@ import { readdir } from "node:fs/promises";
 import path from "node:path";
 import {
   cancelTask,
+  deleteCron,
   deleteFile,
   deleteRecord,
   getFile,
@@ -13,9 +14,11 @@ import {
   getTask,
   getTaskLog,
   getTaskResult,
+  listCrons,
   listFiles,
   listTasks,
   openClient,
+  putCron,
   putFile,
   putRecord,
   s3dfsHealth,
@@ -35,7 +38,7 @@ import { gatewayAllowed } from "../src/gateway-auth.ts";
 import { parseBatchJobs } from "../src/submit-batch.ts";
 import { createOperator, type OperateRequest } from "../src/operator.ts";
 import { authzEnabled, checkNamespace, checkSubject, dropGrant, GrantDenied, listGrants, parseRole, readGrant, requireGrant, writeGrant, type GrantRole } from "../src/grant.ts";
-import { changePassword, clearSessionCookieHeader, deleteUser, isSecureRequest, listUsers, loginEnabled, putUser, readSession, sessionCookieHeader, sessionFromRequest, signSession, verifyPassword } from "../src/login.ts";
+import { changePassword, clearSessionCookieHeader, deleteUser, isSecureRequest, listUsers, loginEnabled, putUser, readSession, readUser, revokeUserSessions, sessionCookieHeader, sessionFromRequest, signSession, verifyActiveSession, verifyPassword } from "../src/login.ts";
 import { createLoginLimiter } from "../src/login-limit.ts";
 import { renderMetrics } from "../src/metrics.ts";
 import { certDaysLeft, hostResourceStats } from "../src/alert-state.ts";
@@ -1330,7 +1333,8 @@ const server = Bun.serve({
           return json({ error: "用户名或密码不对" }, 401);
         }
         loginLimiter.reset(clientIp, body.name);
-        const token = signSession(env, body.name);
+        const userRec = await readUser(env, body.name).catch(() => null);
+        const token = signSession(env, body.name, Date.now(), undefined, userRec?.tokenVersion ?? 1);
         await writeAudit({
           action: "auth.login",
           target: `user/${body.name}`,
@@ -1351,20 +1355,32 @@ const server = Bun.serve({
         return response;
       }
 
-      const session = loginEnabled(env) ? readSession(env, sessionFromRequest(req)) : null;
+      const rawSession = loginEnabled(env) ? readSession(env, sessionFromRequest(req)) : null;
+      const session = rawSession && (await verifyActiveSession(env, rawSession)) ? rawSession : null;
+      const rawNs = req.headers.get("x-mos-namespace")?.trim() || url.searchParams.get("ns")?.trim() || "";
+      let reqNs = namespace;
+      if (rawNs) {
+        try {
+          reqNs = checkNamespace(rawNs);
+        } catch {
+          return json({ error: `命名空间 ${JSON.stringify(rawNs)} 不合法` }, 400);
+        }
+      }
       if (url.pathname === "/api/me" && req.method === "GET") {
         if (loginEnabled(env) && !session) {
-          return json({ authenticated: false, loginRequired: true, namespace, error: "需要登录" }, 401);
+          return json({ authenticated: false, loginRequired: true, namespace: reqNs, error: "需要登录" }, 401);
         }
         const name = session?.name || requestCaller(req);
-        const role = authzEnabled(env)
-          ? ((await readGrant(env, name).catch(() => null))?.roles[namespace] ?? null)
-          : "ops";
+        const grantRec = authzEnabled(env) ? await readGrant(env, name).catch(() => null) : null;
+        const role = authzEnabled(env) ? (grantRec?.roles[reqNs] ?? null) : "ops";
+        const namespaces = [...new Set([namespace, ...Object.keys(grantRec?.roles ?? {})])].sort();
         return json({
           authenticated: true,
           loginRequired: loginEnabled(env),
           name,
-          namespace,
+          namespace: reqNs,
+          defaultNamespace: namespace,
+          namespaces,
           role,
           ...(session ? { expiresAt: session.expiresAt } : {}),
         });
@@ -1379,9 +1395,12 @@ const server = Bun.serve({
         }
         if (!body?.oldPassword || !body?.newPassword) return json({ error: "需要 oldPassword 和 newPassword" }, 400);
         try {
-          await changePassword(env, session.name, body.oldPassword, body.newPassword);
+          const updated = await changePassword(env, session.name, body.oldPassword, body.newPassword);
+          const freshToken = signSession(env, session.name, Date.now(), undefined, updated.tokenVersion ?? 1);
           await writeAudit({ action: "auth.password", target: `user/${session.name}`, ok: true }).catch(() => {});
-          return json({ ok: true });
+          const response = json({ ok: true });
+          response.headers.append("set-cookie", sessionCookieHeader(freshToken, { secure: isSecureRequest(req, gatewayScheme) }));
+          return response;
         } catch (err) {
           const msg = err instanceof Error ? err.message : String(err);
           await writeAudit({ action: "auth.password", target: `user/${session.name}`, ok: false, error: msg }).catch(() => {});
@@ -1398,19 +1417,21 @@ const server = Bun.serve({
         const isWorkerDrain = /^\/api\/workers\/[^/]+\/drain$/.test(url.pathname);
         const isAdminOrBackup = url.pathname.startsWith("/api/admin/") || url.pathname === "/api/backups" || url.pathname.startsWith("/api/backups/");
         const isQuotaWrite = url.pathname === "/api/quota" && req.method !== "GET";
+        const isQuickRunRestricted = url.pathname === "/api/run-command" && env.MOS_QUICK_RUN_SUBMIT?.trim() !== "1";
         const need: GrantRole = url.pathname === "/api/audit"
           || url.pathname === "/api/verify"
           || url.pathname === "/api/rollout/node"
           || isWorkerDrain
           || isAdminOrBackup
           || isQuotaWrite
+          || isQuickRunRestricted
           ? "ops"
           : req.method === "GET" ? "read" : "submit";
         try {
-          await requireGrant(env, { subject: caller, namespace, need });
+          await requireGrant(env, { subject: caller, namespace: reqNs, need });
         } catch (err) {
           if (err instanceof GrantDenied) {
-            await operator.audit({ action: "authz.gateway", target: url.pathname, ok: false, error: err.message });
+            await operator.audit({ action: "authz.gateway", target: `${reqNs}:${url.pathname}`, ok: false, error: err.message });
             return json({ error: err.message }, 403);
           }
           throw err;
@@ -1505,7 +1526,7 @@ const server = Bun.serve({
       }
       if (url.pathname === "/api/audit" && req.method === "GET") {
         // 按本次请求的主体（登录名或调用方）核对，不按网关进程自己的身份。
-        await requireGrant(env, { subject: caller, namespace, need: "ops" });
+        await requireGrant(env, { subject: caller, namespace: reqNs, need: "ops" });
         return json(await buildAudit(Number(url.searchParams.get("limit") ?? "50") || 50));
       }
       if (url.pathname === "/api/nodes" && req.method === "GET") {
@@ -1561,10 +1582,10 @@ const server = Bun.serve({
       }
       if (url.pathname === "/api/quota" && req.method === "GET") {
         const [quota, usage] = await Promise.all([
-          readQuota(env, namespace).catch(() => null),
-          namespaceUsage(env, namespace).catch(() => ({ running: 0, cpuHours: 0, gpuHours: 0, storageMiB: 0 })),
+          readQuota(env, reqNs).catch(() => null),
+          namespaceUsage(env, reqNs).catch(() => ({ running: 0, cpuHours: 0, gpuHours: 0, storageMiB: 0 })),
         ]);
-        return json({ namespace, quota, usage });
+        return json({ namespace: reqNs, quota, usage });
       }
       if (url.pathname === "/api/quota" && req.method === "PUT") {
         let body: Record<string, unknown>;
@@ -1581,9 +1602,49 @@ const server = Bun.serve({
           if (!Number.isFinite(n) || n < 0) return json({ error: `配额项 ${key} 不合法` }, 400);
           next[key] = n;
         }
-        await writeQuota(env, namespace, next);
-        await writeAudit({ action: "quota.set", target: `quota/${namespace}`, ok: true, detail: { by: caller, quota: next } }).catch(() => {});
-        return json({ ok: true, namespace, quota: next });
+        await writeQuota(env, reqNs, next);
+        await writeAudit({ action: "quota.set", target: `quota/${reqNs}`, ok: true, detail: { by: caller, quota: next } }).catch(() => {});
+        return json({ ok: true, namespace: reqNs, quota: next });
+      }
+      if (url.pathname === "/api/cron" && req.method === "GET") {
+        const crons = await listCrons(env).catch(() => []);
+        return json({ crons });
+      }
+      if (url.pathname === "/api/cron" && req.method === "POST") {
+        let body: { id?: string; intervalSec?: number; dailyAt?: string | null; weekdays?: boolean; shell?: string | null; program?: string | null };
+        try {
+          body = await req.json() as typeof body;
+        } catch {
+          return json({ error: "请求体不是合法 JSON" }, 400);
+        }
+        if (body.shell && authzEnabled(env) && env.MOS_QUICK_RUN_SUBMIT?.trim() !== "1") {
+          await requireGrant(env, { subject: caller, namespace: reqNs, need: "ops" });
+        }
+        try {
+          const cron = await putCron(env, {
+            ...(body.id?.trim() ? { id: body.id.trim() } : {}),
+            ...(body.intervalSec ? { intervalSec: Math.round(Number(body.intervalSec)) } : {}),
+            ...(body.dailyAt ? { dailyAt: body.dailyAt.trim() } : {}),
+            weekdays: body.weekdays === true,
+            ...(body.shell?.trim() ? { shell: body.shell.trim() } : {}),
+            ...(body.program?.trim() ? { program: body.program.trim() } : {}),
+          });
+          await writeAudit({ action: "cron.create", target: `cron/${cron.id}`, ok: true, detail: { by: caller } }).catch(() => {});
+          return json({ ok: true, cron }, 201);
+        } catch (err) {
+          return json({ error: err instanceof Error ? err.message : String(err) }, 400);
+        }
+      }
+      const cronDelMatch = url.pathname.match(/^\/api\/cron\/([^/]+)$/);
+      if (cronDelMatch && req.method === "DELETE") {
+        const id = decodeURIComponent(cronDelMatch[1]!);
+        try {
+          await deleteCron(env, id);
+          await writeAudit({ action: "cron.delete", target: `cron/${id}`, ok: true, detail: { by: caller } }).catch(() => {});
+          return json({ ok: true, id });
+        } catch (err) {
+          return json({ error: err instanceof Error ? err.message : String(err) }, 400);
+        }
       }
       if (url.pathname === "/api/admin/users" && req.method === "GET") {
         const [names, grants] = await Promise.all([
@@ -1593,10 +1654,21 @@ const server = Bun.serve({
         const grantMap = new Map(grants.map((g) => [g.subject, g.roles]));
         const users = names.map((name) => ({
           name,
-          role: grantMap.get(name)?.[namespace] ?? null,
+          role: grantMap.get(name)?.[reqNs] ?? null,
           roles: grantMap.get(name) ?? {},
         }));
-        return json({ namespace, users, grants });
+        return json({ namespace: reqNs, users, grants });
+      }
+      const adminUserRevoke = url.pathname.match(/^\/api\/admin\/users\/([^/]+)\/revoke$/);
+      if (adminUserRevoke && req.method === "POST") {
+        const targetName = decodeURIComponent(adminUserRevoke[1]!);
+        try {
+          const nextVer = await revokeUserSessions(env, targetName);
+          await writeAudit({ action: "user.revoke", target: `user/${targetName}`, ok: true, detail: { by: caller, tokenVersion: nextVer } }).catch(() => {});
+          return json({ ok: true, name: targetName, tokenVersion: nextVer });
+        } catch (err) {
+          return json({ error: err instanceof Error ? err.message : String(err) }, 400);
+        }
       }
       if (url.pathname === "/api/admin/users" && req.method === "POST") {
         let body: { name?: string; password?: string; role?: string };
@@ -1643,7 +1715,7 @@ const server = Bun.serve({
         }
         try {
           const subject = checkSubject(body.subject ?? "");
-          const targetNs = checkNamespace(body.namespace || namespace);
+          const targetNs = checkNamespace(body.namespace || reqNs);
           const rawRole = (body.role ?? "").trim();
           if (subject === caller && targetNs === namespace && rawRole !== "ops") {
             return json({ error: "不能撤销自己当前命名空间的运维权限，避免锁死控制台" }, 400);
@@ -1871,7 +1943,7 @@ const server = Bun.serve({
           const cpu = body.cpu != null && Number(body.cpu) > 0 ? Math.min(64, Number(body.cpu)) : undefined;
           const labelName = (body.name ?? "quick-run").trim().slice(0, 64) || "quick-run";
           const idem = `quick:${caller}:${Date.now().toString(36)}:${Math.random().toString(36).slice(2, 8)}`;
-          const created = await submitTask(env, namespace, {
+          const created = await submitTask(env, reqNs, {
             idempotencyKey: idem,
             shell,
             timeoutSec,
@@ -1884,11 +1956,11 @@ const server = Bun.serve({
             const rec = buildTaskRecord({
               id: jobId,
               program: labelName,
-              namespace,
+              namespace: reqNs,
               caller,
-              outputs: jobOutputKeys(namespace, jobId),
+              outputs: jobOutputKeys(reqNs, jobId),
             });
-            await putRecord(env, namespace, `task/${jobId}`, JSON.stringify(rec)).catch(() => {});
+            await putRecord(env, reqNs, `task/${jobId}`, JSON.stringify(rec)).catch(() => {});
           }
           await writeAudit({
             action: "task.quick-run",
@@ -1908,8 +1980,8 @@ const server = Bun.serve({
         const bucket = url.searchParams.get("bucket") || "files";
         const prefix = url.searchParams.get("prefix") || "";
         try {
-          const files = await listFiles(env, fileNs(bucket), bucket, prefix, 200);
-          return json({ namespace, bucket, files });
+          const files = await listFiles(env, bucket === "stardust" ? "" : reqNs, bucket, prefix, 200);
+          return json({ namespace: reqNs, bucket, files });
         } catch (err) {
           return json({ error: err instanceof Error ? err.message : String(err) }, 502);
         }
@@ -1919,8 +1991,8 @@ const server = Bun.serve({
         const key = url.searchParams.get("key") || "";
         if (!key || key.includes("..")) return json({ error: "需要合法 key" }, 400);
         try {
-          const deleted = await deleteFile(env, fileNs(bucket), bucket, key);
-          await writeAudit({ action: "file.delete", target: `${bucket}/${key}`, ok: true, detail: { by: caller } }).catch(() => {});
+          const deleted = await deleteFile(env, bucket === "stardust" ? "" : reqNs, bucket, key);
+          await writeAudit({ action: "file.delete", target: `${bucket}/${key}`, ok: true, detail: { by: caller, namespace: reqNs } }).catch(() => {});
           return json({ ok: true, deleted, bucket, key });
         } catch (err) {
           return json({ error: err instanceof Error ? err.message : String(err) }, 502);

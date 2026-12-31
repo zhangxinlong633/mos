@@ -534,3 +534,58 @@ export async function getTaskResult(env: SystemEnv, id: string): Promise<string>
   const body = JSON.parse(text) as { text?: string };
   return body.text ?? "";
 }
+
+export type CronJobRecord = {
+  schema: 1;
+  id: string;
+  intervalSec: number;
+  shell: string | null;
+  command: string[] | null;
+  program: string | null;
+  lastRunAt: number;
+  dailyAt?: string | null;
+  weekdays?: boolean;
+};
+
+export async function listCrons(env: SystemEnv): Promise<CronJobRecord[]> {
+  const res = await fetchService(env, "stardust", (origin) => ({
+    url: `${origin}/v1/cron`,
+    init: { headers: auth(env), signal: AbortSignal.timeout(5000) },
+  }));
+  if (res.status === 404) return [];
+  const text = await res.text();
+  if (!res.ok) throw new Error(text || "定时任务列表读取失败");
+  const body = JSON.parse(text) as { crons?: CronJobRecord[] };
+  return Array.isArray(body.crons) ? body.crons : [];
+}
+
+export async function putCron(env: SystemEnv, input: {
+  id?: string;
+  intervalSec?: number;
+  dailyAt?: string | null;
+  weekdays?: boolean;
+  shell?: string | null;
+  command?: string[] | null;
+  program?: string | null;
+}): Promise<CronJobRecord> {
+  const res = await fetchService(env, "stardust", (origin) => ({
+    url: `${origin}/v1/cron`,
+    init: {
+      method: "POST",
+      headers: { "content-type": "application/json", ...auth(env) },
+      body: JSON.stringify(input),
+    },
+  }));
+  const text = await res.text();
+  if (!res.ok) throw new Error(text || "创建定时任务失败");
+  const body = JSON.parse(text) as { cron: CronJobRecord };
+  return body.cron;
+}
+
+export async function deleteCron(env: SystemEnv, id: string): Promise<void> {
+  const res = await fetchService(env, "stardust", (origin) => ({
+    url: `${origin}/v1/cron/${encodeURIComponent(id)}`,
+    init: { method: "DELETE", headers: auth(env) },
+  }));
+  if (!res.ok) throw new Error((await res.text()) || `删除定时任务失败 ${id}`);
+}
