@@ -194,6 +194,49 @@ export type StoredFile = {
   lastModified: string;
 };
 
+export type ShipAlertLevel = "normal" | "yellow" | "red-alert";
+
+export type ShipAlertState = {
+  level: ShipAlertLevel;
+  reason: string;
+  updatedBy: string;
+  updatedAt: string;
+  lastHealedCount?: number;
+  lastScaledDownCount?: number;
+  lastPreemptedCount?: number;
+};
+
+export type ManagedServiceItem = {
+  name: string;
+  namespace: string;
+  replicas: number;
+  desired: number;
+  healthy: number;
+  zonesCovered: number;
+  stateful?: boolean;
+  criticality: "mission-critical" | "essential" | "normal" | "sheddable";
+  alertReplicas?: Partial<Record<ShipAlertLevel, number>>;
+  instances: { id: string; nodeId: string; zone?: string; healthy: boolean; online: boolean }[];
+};
+
+export type ServicesResponse = {
+  alert: ShipAlertState;
+  onlineNodes: number;
+  services: ManagedServiceItem[];
+};
+
+export type RtReleaseRecord = {
+  id: string;
+  version: string;
+  slot: "A" | "B";
+  approvers: string[];
+  approved: boolean;
+  reason?: string;
+  matchedRtNodes: number;
+  by: string;
+  at: string;
+};
+
 const NS_STORAGE_KEY = "mos.active.namespace";
 
 export function getActiveNamespace(): string {

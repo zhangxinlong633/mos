@@ -51,6 +51,21 @@ import { evaluatePreflight } from "../src/preflight.ts";
 import { memberStore } from "../src/member-store.ts";
 import { pullMemberTable } from "../src/membership.ts";
 import { nodeFromWorker } from "../src/task-placement.ts";
+import {
+  createKvServiceStoreDeps,
+  isValidAlertLevel,
+  listRtReleases,
+  listServiceInstances,
+  listServiceSpecs,
+  readAlertState,
+  reconcileAndPersistServices,
+  removeServiceSpec,
+  starshipServicePresets,
+  transitionAlertLevel,
+  upsertServiceSpec,
+  verifyAndRecordRtRelease,
+} from "../src/service-store.ts";
+import type { ServiceSpec } from "../src/service-reconcile.ts";
 import { healthPlan } from "../src/health-plan.ts";
 import { searchTaskLogs } from "../src/logs.ts";
 import { capacityOverview } from "../src/capacity.ts";
@@ -1417,6 +1432,12 @@ const server = Bun.serve({
         const isWorkerDrain = /^\/api\/workers\/[^/]+\/drain$/.test(url.pathname);
         const isAdminOrBackup = url.pathname.startsWith("/api/admin/") || url.pathname === "/api/backups" || url.pathname.startsWith("/api/backups/");
         const isQuotaWrite = url.pathname === "/api/quota" && req.method !== "GET";
+        const isFleetControlWrite = (
+          url.pathname === "/api/services"
+          || url.pathname.startsWith("/api/services/")
+          || url.pathname === "/api/alert-level"
+          || url.pathname === "/api/rt-releases/verify"
+        ) && req.method !== "GET";
         const isQuickRunRestricted = url.pathname === "/api/run-command" && env.MOS_QUICK_RUN_SUBMIT?.trim() !== "1";
         const need: GrantRole = url.pathname === "/api/audit"
           || url.pathname === "/api/verify"
@@ -1424,6 +1445,7 @@ const server = Bun.serve({
           || isWorkerDrain
           || isAdminOrBackup
           || isQuotaWrite
+          || isFleetControlWrite
           || isQuickRunRestricted
           ? "ops"
           : req.method === "GET" ? "read" : "submit";
@@ -1645,6 +1667,167 @@ const server = Bun.serve({
         } catch (err) {
           return json({ error: err instanceof Error ? err.message : String(err) }, 400);
         }
+      }
+      const makeServiceDeps = () => createKvServiceStoreDeps(env, namespace, {
+        audit: (entry) => writeAudit(entry).catch(() => undefined),
+        listRunningTasks: async () => {
+          const listed = await listTasks(env, reqNs).catch(() => ({ jobs: [] as { id?: string; status?: string; namespace?: string; priority?: number; createdAt?: string }[] }));
+          const jobs = (listed as { jobs?: { id?: string; status?: string; namespace?: string; priority?: number; createdAt?: string }[] }).jobs ?? [];
+          return jobs
+            .filter((j) => j.id && j.status === "running")
+            .map((j) => ({
+              ...buildTaskRecord({
+                id: j.id!,
+                program: "running-job",
+                namespace: j.namespace || reqNs,
+                outputs: jobOutputKeys(j.namespace || reqNs, j.id!),
+              }),
+              state: "running" as const,
+              priority: typeof j.priority === "number" ? j.priority : 0,
+              startedAt: j.createdAt ? Date.parse(j.createdAt) || Date.now() : Date.now(),
+            }));
+        },
+      });
+      if (url.pathname === "/api/services" && req.method === "GET") {
+        const deps = makeServiceDeps();
+        const [alert, specs, instances, nodes] = await Promise.all([
+          readAlertState(deps),
+          listServiceSpecs(deps),
+          listServiceInstances(deps),
+          deps.listOnlineNodes(),
+        ]);
+        const onlineIds = new Set(nodes.map((n) => n.id));
+        const items = specs.map((spec) => {
+          const desired = Math.max(0, spec.alertReplicas?.[alert.level] ?? spec.replicas);
+          const own = instances.filter((i) => i.service === spec.name && i.namespace === spec.namespace);
+          const healthy = own.filter((i) => i.healthy && onlineIds.has(i.nodeId));
+          const zones = new Set(healthy.map((i) => i.zone || "default"));
+          return {
+            ...spec,
+            desired,
+            healthy: healthy.length,
+            zonesCovered: zones.size,
+            instances: own.map((i) => ({ ...i, online: onlineIds.has(i.nodeId) })),
+          };
+        });
+        return json({ alert, onlineNodes: nodes.length, services: items });
+      }
+      if (url.pathname === "/api/services" && req.method === "POST") {
+        let body: { preset?: string; replicas?: number; service?: Partial<ServiceSpec> } & Partial<ServiceSpec>;
+        try {
+          body = await req.json() as typeof body;
+        } catch {
+          return json({ error: "请求体不是合法 JSON" }, 400);
+        }
+        const deps = makeServiceDeps();
+        try {
+          if (body.preset === "starship") {
+            const nodes = await deps.listOnlineNodes();
+            const defaultReplicas = body.replicas ?? Math.max(1, Math.min(3, nodes.length || 2));
+            for (const preset of starshipServicePresets(defaultReplicas)) {
+              await upsertServiceSpec(deps, preset, caller);
+            }
+          } else {
+            const src = body.service ?? body;
+            const name = String(src.name ?? "").trim();
+            const svcNs = String(src.namespace ?? reqNs).trim() || reqNs;
+            const replicas = Number(src.replicas ?? 1);
+            await upsertServiceSpec(deps, {
+              name,
+              namespace: svcNs,
+              replicas,
+              stateful: Boolean(src.stateful),
+              criticality: src.criticality ?? "normal",
+              alertReplicas: src.alertReplicas,
+              program: {
+                name: src.program?.name || `${name}-svc`,
+                os: src.program?.os || "linux",
+                arch: src.program?.arch || "any",
+                runtimeProfile: "service",
+                resources: src.program?.resources ?? { cpu: 1, memoryMiB: 256 },
+              },
+            }, caller);
+          }
+          const reconciled = await reconcileAndPersistServices(deps, { actor: caller });
+          return json({ ok: true, ...reconciled }, 201);
+        } catch (err) {
+          return json({ error: err instanceof Error ? err.message : String(err) }, 400);
+        }
+      }
+      if (url.pathname === "/api/services/reconcile" && req.method === "POST") {
+        const deps = makeServiceDeps();
+        const reconciled = await reconcileAndPersistServices(deps, { actor: caller });
+        return json({ ok: true, ...reconciled });
+      }
+      const svcDelMatch = url.pathname.match(/^\/api\/services\/([^/]+)$/);
+      if (svcDelMatch && req.method === "DELETE") {
+        const name = decodeURIComponent(svcDelMatch[1]!);
+        const svcNs = url.searchParams.get("ns")?.trim() || reqNs;
+        const deps = makeServiceDeps();
+        try {
+          await removeServiceSpec(deps, svcNs, name, caller);
+          return json({ ok: true, namespace: svcNs, name });
+        } catch (err) {
+          return json({ error: err instanceof Error ? err.message : String(err) }, 400);
+        }
+      }
+      if (url.pathname === "/api/alert-level" && req.method === "GET") {
+        const deps = makeServiceDeps();
+        return json({ alert: await readAlertState(deps) });
+      }
+      if (url.pathname === "/api/alert-level" && req.method === "POST") {
+        let body: { level?: string; reason?: string; dryRun?: boolean; preemptLimit?: number };
+        try {
+          body = await req.json() as typeof body;
+        } catch {
+          return json({ error: "请求体不是合法 JSON" }, 400);
+        }
+        if (!isValidAlertLevel(body.level)) {
+          return json({ error: "警戒等级只能是 normal、yellow 或 red-alert" }, 400);
+        }
+        const deps = makeServiceDeps();
+        const out = await transitionAlertLevel(deps, {
+          level: body.level,
+          reason: body.reason,
+          actor: caller,
+          dryRun: body.dryRun === true,
+          preemptLimit: body.preemptLimit,
+        });
+        return json({ ok: true, ...out });
+      }
+      if (url.pathname === "/api/rt-releases" && req.method === "GET") {
+        const deps = makeServiceDeps();
+        return json({ releases: await listRtReleases(deps) });
+      }
+      if (url.pathname === "/api/rt-releases/verify" && req.method === "POST") {
+        let body: { id?: string; version?: string; signature?: string; approvers?: string[]; slot?: "A" | "B"; tolerateRt?: boolean };
+        try {
+          body = await req.json() as typeof body;
+        } catch {
+          return json({ error: "请求体不是合法 JSON" }, 400);
+        }
+        const version = (body.version ?? "").trim();
+        if (!version) return json({ error: "需要填写固件版本号 version" }, 400);
+        const slot = body.slot === "A" ? "A" : "B";
+        const approvers = Array.isArray(body.approvers) ? body.approvers.map(String) : [];
+        const deps = makeServiceDeps();
+        const out = await verifyAndRecordRtRelease(deps, {
+          id: body.id?.trim() || `fw-${Date.now().toString(36)}`,
+          version,
+          signature: body.signature ?? "",
+          approvers,
+          slot,
+          program: {
+            name: `rt-firmware-${version}`,
+            os: "rtos",
+            arch: "rad750",
+            runtimeProfile: "rt-deterministic",
+            ...(body.tolerateRt !== false
+              ? { tolerations: [{ key: "rt-deterministic", effect: "NoExecute" }] }
+              : {}),
+          },
+        }, caller);
+        return json({ ok: out.result.approved, ...out }, out.result.approved ? 200 : 422);
       }
       if (url.pathname === "/api/admin/users" && req.method === "GET") {
         const [names, grants] = await Promise.all([
