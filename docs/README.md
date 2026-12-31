@@ -19,6 +19,7 @@ Matrix-OS，简写 Mos。它是 Decentralized Distributed Operating System，中
 | [先前的系统](prior.md) | Unix、Linux、文件系统、Kubernetes 和 AIOS 各自停在哪一层 |
 | [和其他系统对照](compare.md) | 和 Plan 9、K8s、调度器、AIOS 比，取什么不取什么 |
 | [舰队](fleet.md) | 全球统一下发、存储和记录，怎样不靠一艘旗舰 |
+| [千机飞船调度评估与仿真](starship-scale.md) | 调度成熟度评估、业务适用边界、千机瓶颈与 3,000 台异构飞船实测仿真 |
 | [深空与 DTN](dtn.md) | 长延迟断连时 DTN 停哪一层；现在只预留哪些语义 |
 | [适合我们的思想](ideas.md) | 分布式操作系统、Plan 9 和主流里哪些适合 Mos |
 | [公开资料里的边界](survey.md) | 论文和现行文档里，这些系统各自写成了什么 |
