@@ -84,6 +84,16 @@ import {
   revokeModelApiKey,
   saveModelSpec,
 } from "../src/model-store.ts";
+import {
+  cleanRuntimeServiceName,
+  ReplicaRuntime,
+  type ReplicaServiceSpec,
+} from "../src/replica-runtime.ts";
+import {
+  deleteRuntimeSpec,
+  listRuntimeSpecs,
+  saveRuntimeSpec,
+} from "../src/replica-store.ts";
 import { healthPlan } from "../src/health-plan.ts";
 import { searchTaskLogs } from "../src/logs.ts";
 import { capacityOverview } from "../src/capacity.ts";
@@ -1261,13 +1271,31 @@ const modelManager = new ModelProcessManager({
   },
 });
 
-// 启动时自动拉起已持久化且启用的在线模型
+const replicaRuntime = new ReplicaRuntime({
+  root,
+  basePort: Number(env.MOS_RUNTIME_PORT_BASE ?? process.env.MOS_RUNTIME_PORT_BASE ?? "19100") || 19100,
+  maxPort: 19999,
+});
+
+// 启动时自动拉起已持久化且启用的在线模型与通用多副本常驻服务
 void listModelSpecs(modelKv)
   .then(async (specs) => {
     for (const spec of specs) {
       if (spec.enabled) {
         await modelManager.deploy(spec).catch((err) => {
           console.error(`自动拉起模型 ${spec.name} 失败:`, err instanceof Error ? err.message : err);
+        });
+      }
+    }
+  })
+  .catch(() => {});
+
+void listRuntimeSpecs(modelKv)
+  .then(async (specs) => {
+    for (const spec of specs) {
+      if (spec.enabled) {
+        await replicaRuntime.apply(spec).catch((err) => {
+          console.error(`自动拉起常驻服务 ${spec.name} 失败:`, err instanceof Error ? err.message : err);
         });
       }
     }
@@ -1410,6 +1438,43 @@ const server = Bun.serve({
           detail: { by: apiActor, endpoint: url.pathname, status: res.status, replica: res.headers.get("x-mos-replica") ?? undefined },
         }).catch(() => {});
         return res;
+      }
+
+      // 通用不掉线多副本业务服务对外路由（如 /svc/<name>/* 或业务声明的任意 routePrefix）
+      const matchedRuntime = replicaRuntime.matchRoute(url.pathname);
+      if (matchedRuntime) {
+        const svcName = matchedRuntime.service.spec.name;
+        const authHeader = req.headers.get("authorization") ?? "";
+        const bearer = authHeader.replace(/^Bearer\s+/i, "").trim();
+        let apiActor = "anonymous";
+        if (bearer.startsWith("mos_sk_")) {
+          const checked = await modelKeyAuth.verify(authHeader, svcName);
+          if (!checked.ok) {
+            const headers: Record<string, string> = { "content-type": "application/json; charset=utf-8" };
+            if (checked.retryAfterSec) headers["retry-after"] = String(checked.retryAfterSec);
+            return new Response(JSON.stringify({ error: checked.error }), { status: checked.status, headers });
+          }
+          apiActor = `apikey:${checked.key.name}`;
+        } else if (gatewayToken && bearer && bearer.length === gatewayToken.length && timingSafeEqual(Buffer.from(bearer), Buffer.from(gatewayToken))) {
+          apiActor = "gateway-token";
+        } else {
+          const cookieSess = await verifyActiveSession(env, sessionFromRequest(req)).catch(() => null);
+          if (cookieSess) {
+            apiActor = cookieSess.name;
+          } else if (matchedRuntime.service.spec.publicApi && (loginEnabled(env) || gatewayToken)) {
+            return json({ error: "需要有效的 API Key（Authorization: Bearer mos_sk_...）或登录会话" }, 401);
+          }
+        }
+        const proxied = await replicaRuntime.proxyHttp(req, url.pathname, url.search);
+        if (proxied) {
+          void writeAudit({
+            action: "runtime.proxy",
+            target: `svc/${svcName}`,
+            ok: proxied.ok,
+            detail: { by: apiActor, method: req.method, path: url.pathname, status: proxied.status, replica: proxied.headers.get("x-mos-replica") ?? undefined },
+          }).catch(() => {});
+          return proxied;
+        }
       }
 
       if (!gatewayAllowed({
@@ -1560,6 +1625,8 @@ const server = Bun.serve({
           || url.pathname === "/api/rt-releases/verify"
           || url.pathname === "/api/models"
           || url.pathname.startsWith("/api/models/")
+          || url.pathname === "/api/runtime/services"
+          || url.pathname.startsWith("/api/runtime/services/")
         ) && req.method !== "GET";
         const isQuickRunRestricted = url.pathname === "/api/run-command" && env.MOS_QUICK_RUN_SUBMIT?.trim() !== "1";
         const need: GrantRole = url.pathname === "/api/audit"
@@ -2083,6 +2150,93 @@ const server = Bun.serve({
           await modelManager.stopModel(name);
           await deleteModelSpec(modelKv, name);
           await writeAudit({ action: "model.delete", target: `model/${name}`, ok: true, detail: { by: caller } }).catch(() => {});
+          return json({ ok: true, name });
+        } catch (err) {
+          return json({ error: err instanceof Error ? err.message : String(err) }, 400);
+        }
+      }
+      if (url.pathname === "/api/runtime/services" && req.method === "GET") {
+        await replicaRuntime.probeAll().catch(() => {});
+        return json({
+          services: replicaRuntime.listViews(),
+          origin: `${gatewayScheme}://${reqHost}`,
+        });
+      }
+      if (url.pathname === "/api/runtime/services" && req.method === "POST") {
+        let body: Partial<ReplicaServiceSpec> & { healthPath?: string };
+        try {
+          body = await req.json() as typeof body;
+        } catch {
+          return json({ error: "请求体不是合法 JSON" }, 400);
+        }
+        try {
+          const name = cleanRuntimeServiceName(String(body.name ?? ""));
+          const nowIso = new Date().toISOString();
+          const healthPath = body.health?.path ?? body.healthPath;
+          const spec = await saveRuntimeSpec(modelKv, {
+            name,
+            namespace: String(body.namespace ?? reqNs).trim() || reqNs,
+            ...(Array.isArray(body.command) && body.command.length ? { command: body.command.map(String) } : {}),
+            ...(Array.isArray(body.upstreams) && body.upstreams.length ? { upstreams: body.upstreams.map(String) } : {}),
+            ...(body.cwd ? { cwd: String(body.cwd) } : {}),
+            ...(body.env && typeof body.env === "object" ? { env: body.env } : {}),
+            replicas: Number(body.replicas ?? 1),
+            ...(healthPath ? { health: { ...(body.health ?? {}), path: String(healthPath).trim() } } : body.health ? { health: body.health } : {}),
+            ...(body.routePrefix ? { routePrefix: String(body.routePrefix) } : {}),
+            stripPrefix: body.stripPrefix !== false,
+            publicApi: body.publicApi !== false,
+            enabled: body.enabled !== false,
+            createdAt: nowIso,
+            updatedAt: nowIso,
+          });
+          const view = await replicaRuntime.apply(spec);
+          await writeAudit({
+            action: "runtime.service.apply",
+            target: `runtime/${spec.name}`,
+            ok: true,
+            detail: { by: caller, replicas: spec.replicas, routePrefix: view.routePrefix },
+          }).catch(() => {});
+          return json({ ok: true, service: view, endpoint: `${gatewayScheme}://${reqHost}${view.routePrefix}` }, 201);
+        } catch (err) {
+          return json({ error: err instanceof Error ? err.message : String(err) }, 400);
+        }
+      }
+      const rtScaleMatch = url.pathname.match(/^\/api\/runtime\/services\/([^/]+)\/scale$/);
+      if (rtScaleMatch && req.method === "POST") {
+        const name = decodeURIComponent(rtScaleMatch[1]!);
+        let body: { replicas?: number };
+        try {
+          body = await req.json() as { replicas?: number };
+        } catch {
+          return json({ error: "请求体不是合法 JSON" }, 400);
+        }
+        try {
+          const view = await replicaRuntime.scale(name, Number(body.replicas ?? 1));
+          await saveRuntimeSpec(modelKv, view.spec);
+          await writeAudit({ action: "runtime.service.scale", target: `runtime/${name}`, ok: true, detail: { by: caller, replicas: view.spec.replicas } }).catch(() => {});
+          return json({ ok: true, service: view });
+        } catch (err) {
+          return json({ error: err instanceof Error ? err.message : String(err) }, 400);
+        }
+      }
+      const rtRolloutMatch = url.pathname.match(/^\/api\/runtime\/services\/([^/]+)\/rollout$/);
+      if (rtRolloutMatch && req.method === "POST") {
+        const name = decodeURIComponent(rtRolloutMatch[1]!);
+        try {
+          const out = await replicaRuntime.rollingRestart(name);
+          await writeAudit({ action: "runtime.service.rollout", target: `runtime/${name}`, ok: true, detail: { by: caller, replaced: out.replaced } }).catch(() => {});
+          return json({ ok: true, ...out });
+        } catch (err) {
+          return json({ error: err instanceof Error ? err.message : String(err) }, 500);
+        }
+      }
+      const rtDelMatch = url.pathname.match(/^\/api\/runtime\/services\/([^/]+)$/);
+      if (rtDelMatch && req.method === "DELETE") {
+        const name = decodeURIComponent(rtDelMatch[1]!);
+        try {
+          await replicaRuntime.remove(name);
+          await deleteRuntimeSpec(modelKv, name);
+          await writeAudit({ action: "runtime.service.delete", target: `runtime/${name}`, ok: true, detail: { by: caller } }).catch(() => {});
           return json({ ok: true, name });
         } catch (err) {
           return json({ error: err instanceof Error ? err.message : String(err) }, 400);
@@ -2680,7 +2834,7 @@ function gracefulShutdown(signal: string) {
   console.log(`收到 ${signal}，正在优雅停止托管模型与在途请求…`);
   const forceTimer = setTimeout(() => process.exit(0), 5000);
   forceTimer.unref();
-  Promise.allSettled([modelManager.stopAll(), Promise.resolve(server.stop(false))]).finally(() => process.exit(0));
+  Promise.allSettled([replicaRuntime.stopAll(), modelManager.stopAll(), Promise.resolve(server.stop(false))]).finally(() => process.exit(0));
 }
 process.on("SIGTERM", () => gracefulShutdown("SIGTERM"));
 process.on("SIGINT", () => gracefulShutdown("SIGINT"));

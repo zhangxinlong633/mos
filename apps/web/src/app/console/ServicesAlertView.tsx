@@ -10,6 +10,7 @@ import {
   type ShipAlertLevel,
   type ShipAlertState,
 } from "./api";
+import { RuntimeServicesPanel } from "./RuntimeServicesPanel";
 
 type Props = {
   onAlertChanged?: (alert: ShipAlertState) => void;
@@ -253,6 +254,9 @@ export function ServicesAlertView({ onAlertChanged, showToast }: Props) {
 
   return (
     <div style={{ display: "grid", gap: "1rem" }}>
+      {/* 0. 纯平台层：通用不掉线多副本常驻运行引擎（与业务解耦） */}
+      <RuntimeServicesPanel showToast={showToast} />
+
       {/* 1. 全舰警戒状态机面板 */}
       <div className="card">
         <div className="card-head">

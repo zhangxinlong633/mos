@@ -1,0 +1,24 @@
+{
+  "name": "http-ha-demo",
+  "namespace": "mos",
+  "command": [
+    "bun",
+    "scripts/mos-model-echo.ts",
+    "--host",
+    "{HOST}",
+    "--port",
+    "{PORT}",
+    "--model",
+    "{SERVICE_NAME}"
+  ],
+  "replicas": 3,
+  "health": {
+    "path": "/health",
+    "timeoutMs": 2000,
+    "failThreshold": 2
+  },
+  "routePrefix": "/svc/http-ha-demo",
+  "stripPrefix": true,
+  "publicApi": true,
+  "enabled": true
+}

@@ -305,6 +305,48 @@ export type PublicModelApiKey = {
   expiresAt?: string | null;
 };
 
+export type RuntimeReplicaView = {
+  id: string;
+  index: number;
+  endpoint: string;
+  port: number | null;
+  pid: number | null;
+  state: "starting" | "ready" | "unhealthy" | "draining" | "stopped" | "error";
+  consecutiveFails: number;
+  restarts: number;
+  startedAt: string;
+  lastReadyAt: string | null;
+  lastError: string | null;
+  logs: string[];
+};
+
+export type RuntimeServiceView = {
+  spec: {
+    name: string;
+    namespace: string;
+    command?: string[];
+    upstreams?: string[];
+    replicas: number;
+    health?: { path?: string };
+    routePrefix?: string;
+    stripPrefix?: boolean;
+    publicApi?: boolean;
+    enabled: boolean;
+  };
+  routePrefix: string;
+  readyReplicas: number;
+  totalReplicas: number;
+  phase: "ready" | "starting" | "degraded" | "stopped" | "error";
+  replicas: RuntimeReplicaView[];
+  stats: {
+    requests: number;
+    errors: number;
+    failovers: number;
+    lastLatencyMs: number | null;
+    avgLatencyMs: number | null;
+  };
+};
+
 const NS_STORAGE_KEY = "mos.active.namespace";
 
 export function getActiveNamespace(): string {

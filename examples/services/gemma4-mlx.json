@@ -1,0 +1,25 @@
+{
+  "name": "gemma4-mlx",
+  "namespace": "mos",
+  "command": [
+    "/opt/homebrew/bin/mlx_lm.server",
+    "--model",
+    "/Users/bruce/git/llm/models/gemma-4-e2b-it-4bit",
+    "--host",
+    "{HOST}",
+    "--port",
+    "{PORT}",
+    "--max-tokens",
+    "512"
+  ],
+  "replicas": 1,
+  "health": {
+    "path": "/v1/models",
+    "timeoutMs": 3000,
+    "failThreshold": 2
+  },
+  "routePrefix": "/svc/gemma4",
+  "stripPrefix": true,
+  "publicApi": true,
+  "enabled": true
+}
