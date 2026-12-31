@@ -14,6 +14,11 @@ export type MetricSample = {
   tlsCertDaysLeft?: number;
   gatewayRssBytes?: number;
   gatewayUptimeSeconds?: number;
+  servicesDesired?: number;
+  servicesHealthy?: number;
+  servicesUnschedulable?: number;
+  /** 0=normal, 1=yellow, 2=red-alert */
+  fleetAlertLevel?: number;
 };
 
 function pushGauge(lines: string[], name: string, value: number | undefined) {
@@ -37,5 +42,9 @@ export function renderMetrics(sample: MetricSample): string {
   pushGauge(lines, "mos_tls_cert_days_left", sample.tlsCertDaysLeft);
   pushGauge(lines, "mos_gateway_rss_bytes", sample.gatewayRssBytes);
   pushGauge(lines, "mos_gateway_uptime_seconds", sample.gatewayUptimeSeconds);
+  pushGauge(lines, "mos_services_desired", sample.servicesDesired);
+  pushGauge(lines, "mos_services_healthy", sample.servicesHealthy);
+  pushGauge(lines, "mos_services_unschedulable", sample.servicesUnschedulable);
+  pushGauge(lines, "mos_fleet_alert_level", sample.fleetAlertLevel);
   return `${lines.join("\n")}\n`;
 }

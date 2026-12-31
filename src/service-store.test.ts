@@ -1,5 +1,6 @@
 import { describe, expect, test } from "bun:test";
-import type { Node } from "./place.ts";
+import { parseNodeTaints, type Node } from "./place.ts";
+import { nodeFromWorker, workerLabels } from "./task-placement.ts";
 import {
   listRtReleases,
   listServiceSpecs,
@@ -7,6 +8,7 @@ import {
   reconcileAndPersistServices,
   removeServiceSpec,
   starshipServicePresets,
+  startServiceReconciler,
   transitionAlertLevel,
   upsertServiceSpec,
   verifyAndRecordRtRelease,
@@ -157,5 +159,48 @@ describe("持久化 Service、警戒状态机与硬实时发布控制面", () =>
     expect(ok.result.matchedRtNodes).toBe(1);
     const history = await listRtReleases(mem.deps);
     expect(history).toHaveLength(2);
+  });
+
+  test("zone 与 taints 经由真实 workerLabels / nodeFromWorker 心跳无损透传，且后台巡检器自动自愈", async () => {
+    const taints = parseNodeTaints("rt-deterministic:NoExecute,dedicated=wms:NoSchedule,gpu:PreferNoSchedule");
+    expect(taints).toHaveLength(3);
+    const orig: Node = {
+      id: "bay04-rt-01",
+      os: "linux",
+      arch: "amd64",
+      wasm: false,
+      zone: "bay-04",
+      capacity: { cpu: 16, memoryMiB: 32768, gpu: 0 },
+      taints,
+    };
+    const labels = workerLabels(orig);
+    const restored = nodeFromWorker({ id: orig.id, labels });
+    expect(restored?.zone).toBe("bay-04");
+    expect(restored?.taints).toEqual(taints);
+
+    // 验证自治后台巡检器：节点离线时 trigger() 自动自愈，稳定期二次巡检不产生多余写入
+    let putCount = 0;
+    const mem = createMemoryDeps([mkNode("n1", "bay-01"), mkNode("n2", "bay-02")]);
+    const trackedDeps: ServiceStoreDeps = {
+      ...mem.deps,
+      async putRecord(k, v) {
+        putCount += 1;
+        return mem.deps.putRecord(k, v);
+      },
+    };
+    await upsertServiceSpec(trackedDeps, starshipServicePresets(2)[0]!, "admin");
+    const rec = startServiceReconciler(() => trackedDeps, { intervalSec: 0 });
+    await rec.trigger();
+    expect(rec.status().lastHealthy).toBe(2);
+    const putsAfterFirst = putCount;
+    // 无变化再次巡检：零多余 KV 写入
+    await rec.trigger();
+    expect(putCount).toBe(putsAfterFirst);
+    // n1 离线后再次巡检：自动自愈 1 副本
+    mem.setNodes([mkNode("n2", "bay-02"), mkNode("n3", "bay-03")]);
+    await rec.trigger();
+    expect(rec.status().totalHealed).toBe(1);
+    expect(rec.status().lastHealthy).toBe(2);
+    rec.stop();
   });
 });

@@ -134,6 +134,28 @@ export function toleratesTaint(tolerations: ProgramToleration[] | undefined, tai
   );
 }
 
+/** 解析环境变量中的节点污点列表，例如 "rt-deterministic:NoExecute,dedicated=wms:NoSchedule"。 */
+export function parseNodeTaints(raw: string | undefined): NodeTaint[] {
+  if (!raw?.trim()) return [];
+  const out: NodeTaint[] = [];
+  for (const part of raw.split(",")) {
+    const item = part.trim();
+    if (!item) continue;
+    const colon = item.lastIndexOf(":");
+    if (colon <= 0) continue;
+    const left = item.slice(0, colon).trim();
+    const effect = item.slice(colon + 1).trim();
+    if (effect !== "NoSchedule" && effect !== "PreferNoSchedule" && effect !== "NoExecute") continue;
+    const eq = left.indexOf("=");
+    const key = (eq >= 0 ? left.slice(0, eq) : left).trim();
+    const value = eq >= 0 ? left.slice(eq + 1).trim() : undefined;
+    if (!key || !/^[\w.-]+$/.test(key)) continue;
+    if (value !== undefined && (!value || !/^[\w.-]+$/.test(value))) continue;
+    out.push(value !== undefined ? { key, value, effect } : { key, effect });
+  }
+  return out;
+}
+
 /** 返回阻断该程序进入此节点的首个硬污点（NoSchedule / NoExecute），无阻断返回 null。 */
 export function blockedByHardTaint(program: Program, node: Node): NodeTaint | null {
   for (const taint of node.taints ?? []) {

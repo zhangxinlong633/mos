@@ -34,8 +34,17 @@ export function ServicesAlertView({ onAlertChanged, showToast }: Props) {
   const [rtReleases, setRtReleases] = useState<RtReleaseRecord[]>([]);
   const [busy, setBusy] = useState(false);
 
-  // Alert transition form
+  // Alert transition form + Red Alert dry-run preview
   const [alertReason, setAlertReason] = useState("");
+  const [dryRunPreview, setDryRunPreview] = useState<{
+    level: ShipAlertLevel;
+    desired: number;
+    afterHealthy: number;
+    healed: number;
+    scaledDown: number;
+    preemptedIds: string[];
+    protectedUntouched: boolean;
+  } | null>(null);
 
   // Create service form
   const [svcName, setSvcName] = useState("");
@@ -84,6 +93,7 @@ export function ServicesAlertView({ onAlertChanged, showToast }: Props) {
       });
       onAlertChanged?.(res.alert);
       setAlertReason("");
+      setDryRunPreview(null);
       showToast(
         `已切换至 ${ALERT_META[level].label}（服务 ${res.plan.totalAfterHealthy}/${res.plan.totalDesired}，自愈 ${res.plan.totalHealed}，降载 ${res.plan.totalScaledDown}，跨部门抢占 ${res.preemptedIds.length}）`,
         level === "red-alert" ? "" : "ok",
@@ -91,6 +101,35 @@ export function ServicesAlertView({ onAlertChanged, showToast }: Props) {
       await loadAll();
     } catch (e) {
       showToast(e instanceof Error ? e.message : "切换警戒等级失败", "bad");
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const previewRedAlert = async () => {
+    setBusy(true);
+    try {
+      const res = await apiFetch<{
+        plan: { totalDesired: number; totalAfterHealthy: number; totalHealed: number; totalScaledDown: number };
+        preemptedIds: string[];
+        protectedUntouched: boolean;
+      }>("/api/alert-level", {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ level: "red-alert", dryRun: true, reason: alertReason.trim() || "战备预演" }),
+      });
+      setDryRunPreview({
+        level: "red-alert",
+        desired: res.plan.totalDesired,
+        afterHealthy: res.plan.totalAfterHealthy,
+        healed: res.plan.totalHealed,
+        scaledDown: res.plan.totalScaledDown,
+        preemptedIds: res.preemptedIds,
+        protectedUntouched: res.protectedUntouched,
+      });
+      showToast("Red Alert 影响预演完成（未修改集群状态）", "ok");
+    } catch (e) {
+      showToast(e instanceof Error ? e.message : "预演失败", "bad");
     } finally {
       setBusy(false);
     }
@@ -241,10 +280,26 @@ export function ServicesAlertView({ onAlertChanged, showToast }: Props) {
             <button type="button" className="btn btn-sm" disabled={busy} onClick={() => void switchAlert("yellow")}>
               🟡 切换 YELLOW
             </button>
+            <button type="button" className="btn btn-sm btn-ghost" disabled={busy} onClick={() => void previewRedAlert()}>
+              🔍 预演 Red Alert
+            </button>
             <button type="button" className="btn btn-sm btn-danger" disabled={busy} onClick={() => void switchAlert("red-alert")}>
               🔴 触发 RED ALERT
             </button>
           </div>
+          {dryRunPreview ? (
+            <div style={{ padding: "0.65rem 0.85rem", borderRadius: 10, border: "1px solid rgba(248,113,113,0.35)", background: "rgba(248,113,113,0.08)", fontSize: "0.8rem", display: "flex", justifyContent: "space-between", alignItems: "center", gap: "0.75rem", flexWrap: "wrap" }}>
+              <div>
+                <strong>Red Alert 预演结果（只读未生效）：</strong>
+                预计目标副本 <strong className="mono">{dryRunPreview.afterHealthy}/{dryRunPreview.desired}</strong> ·
+                自愈 <strong className="mono">{dryRunPreview.healed}</strong> ·
+                降载科研服务 <strong className="mono">{dryRunPreview.scaledDown}</strong> ·
+                跨部门抢占低优任务 <strong className="mono">{dryRunPreview.preemptedIds.length}</strong> 件 ·
+                维生/医疗受保护：<strong className="text-ok">{dryRunPreview.protectedUntouched ? "100% 安全" : "需检查"}</strong>
+              </div>
+              <button type="button" className="btn btn-sm btn-ghost" onClick={() => setDryRunPreview(null)}>关闭预演</button>
+            </div>
+          ) : null}
           <div className="text-muted" style={{ fontSize: "0.78rem", display: "flex", flexWrap: "wrap", gap: "1rem" }}>
             <span>当前原因：<strong>{alert.reason || "—"}</strong></span>
             <span>操作人：<span className="mono">{alert.updatedBy}</span></span>
@@ -261,7 +316,12 @@ export function ServicesAlertView({ onAlertChanged, showToast }: Props) {
         <div className="card-head">
           <div>
             <h2 className="card-title">长驻业务服务编排（WMS 仓库 · 万人人员/设备分配 · 医疗 · 通讯）</h2>
-            <span className="card-sub">按物理区反亲和分散部署，节点/舱段离线时一键跨区自愈</span>
+            <span className="card-sub">
+              按物理区反亲和分散部署 ·{" "}
+              {data?.reconciler?.enabled
+                ? `自治后台巡检每 ${data.reconciler.intervalSec}s 运行（已巡检 ${data.reconciler.runs} 次 · 累计自愈 ${data.reconciler.totalHealed} 副本${data.reconciler.lastRunAt ? ` · 上次 ${fmtTime(data.reconciler.lastRunAt)}` : ""}）`
+                : "自动巡检已关闭"}
+            </span>
           </div>
           <div style={{ display: "flex", gap: "0.5rem", flexWrap: "wrap" }}>
             <button type="button" className="btn btn-sm btn-ghost" disabled={busy} onClick={() => void handleSeedShipPresets()}>
@@ -291,7 +351,23 @@ export function ServicesAlertView({ onAlertChanged, showToast }: Props) {
                 const ok = s.healthy >= s.desired;
                 return (
                   <tr key={`${s.namespace}/${s.name}`}>
-                    <td className="mono"><strong>{s.name}</strong></td>
+                    <td className="mono">
+                      <div><strong>{s.name}</strong></div>
+                      {s.instances.length > 0 ? (
+                        <div style={{ display: "flex", flexWrap: "wrap", gap: "0.25rem", marginTop: "0.25rem" }}>
+                          {s.instances.map((inst) => (
+                            <span
+                              key={inst.id}
+                              className={`pill ${inst.online && inst.healthy ? "pill-ok" : "pill-bad"}`}
+                              style={{ fontSize: "0.68rem", padding: "0.1rem 0.35rem" }}
+                              title={`实例 ${inst.id} @ ${inst.nodeId}`}
+                            >
+                              {inst.nodeId}{inst.zone ? `@${inst.zone}` : ""}
+                            </span>
+                          ))}
+                        </div>
+                      ) : null}
+                    </td>
                     <td className="mono">{s.namespace}</td>
                     <td>
                       <span className={`pill ${s.stateful ? "pill-live" : "pill-dim"}`} style={{ marginRight: "0.35rem" }}>

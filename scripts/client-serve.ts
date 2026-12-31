@@ -61,6 +61,7 @@ import {
   reconcileAndPersistServices,
   removeServiceSpec,
   starshipServicePresets,
+  startServiceReconciler,
   transitionAlertLevel,
   upsertServiceSpec,
   verifyAndRecordRtRelease,
@@ -1222,6 +1223,16 @@ const METRICS_TTL_MS = 5_000;
 let metricsCache: { text: string; at: number } | null = null;
 let metricsFlight: Promise<string> | null = null;
 
+const serviceReconciler = startServiceReconciler(
+  () => createKvServiceStoreDeps(env, namespace, {
+    audit: (entry) => writeAudit(entry).catch(() => undefined),
+  }),
+  {
+    intervalSec: env.MOS_SERVICE_RECONCILE_SEC !== undefined ? Number(env.MOS_SERVICE_RECONCILE_SEC) : 15,
+    actor: "gateway-reconciler",
+  },
+);
+
 async function collectMetricsText(): Promise<string> {
   const now = Date.now();
   if (metricsCache && now - metricsCache.at < METRICS_TTL_MS) {
@@ -1230,16 +1241,20 @@ async function collectMetricsText(): Promise<string> {
   if (metricsFlight) return metricsFlight;
   metricsFlight = (async () => {
     const s3Start = Date.now();
-    const [listed, workers, disk] = await Promise.all([
+    const svcDeps = createKvServiceStoreDeps(env, namespace);
+    const [listed, workers, disk, alertState] = await Promise.all([
       listTasks(env, namespace).catch(() => ({ jobs: [] as { status?: string }[] })) as Promise<{ jobs?: { status?: string }[] }>,
       listWorkers(env).catch(() => []),
       s3dfsHealth(env).then((res) => ({ res, ms: Date.now() - s3Start })),
+      readAlertState(svcDeps).catch(() => ({ level: "normal" as const })),
     ]);
     const jobs = listed.jobs ?? [];
     const body = (disk.res.body && typeof disk.res.body === "object")
       ? disk.res.body as { replicaShort?: number; liveBlocks?: number }
       : {};
     const maxSkew = workers.reduce((m, row) => Math.max(m, Math.abs(row.skewMs ?? 0)), 0);
+    const recStat = serviceReconciler.status();
+    const alertNum = alertState.level === "red-alert" ? 2 : alertState.level === "yellow" ? 1 : 0;
     const text = renderMetrics({
       queueDepth: jobs.filter((job) => job.status === "queued").length,
       running: jobs.filter((job) => job.status === "running").length,
@@ -1255,6 +1270,10 @@ async function collectMetricsText(): Promise<string> {
       tlsCertDaysLeft: env.MOS_TLS === "1" ? certDaysLeft(env.MOS_TLS_CERT) : undefined,
       gatewayRssBytes: process.memoryUsage().rss,
       gatewayUptimeSeconds: Math.max(0, Math.floor((Date.now() - gatewayStartedAt) / 1000)),
+      servicesDesired: recStat.lastDesired,
+      servicesHealthy: recStat.lastHealthy,
+      servicesUnschedulable: recStat.lastUnschedulable,
+      fleetAlertLevel: alertNum,
     });
     metricsCache = { text, at: Date.now() };
     return text;
@@ -1710,7 +1729,7 @@ const server = Bun.serve({
             instances: own.map((i) => ({ ...i, online: onlineIds.has(i.nodeId) })),
           };
         });
-        return json({ alert, onlineNodes: nodes.length, services: items });
+        return json({ alert, onlineNodes: nodes.length, services: items, reconciler: serviceReconciler.status() });
       }
       if (url.pathname === "/api/services" && req.method === "POST") {
         let body: { preset?: string; replicas?: number; service?: Partial<ServiceSpec> } & Partial<ServiceSpec>;
@@ -2417,6 +2436,7 @@ let shuttingDown = false;
 function gracefulShutdown(signal: string) {
   if (shuttingDown) return;
   shuttingDown = true;
+  serviceReconciler.stop();
   console.log(`收到 ${signal}，等待在途请求结束后优雅退出…`);
   const forceTimer = setTimeout(() => process.exit(0), 5000);
   forceTimer.unref();

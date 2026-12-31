@@ -279,20 +279,22 @@ export async function reconcileAndPersistServices(
   const plan = reconcileServices(specs, current, nodes, effectiveLevel);
   const now = (deps.now ?? (() => new Date().toISOString()))();
 
-  // 按服务回写最新健康副本集
-  const bySvc = new Map<string, ServiceInstance[]>();
-  for (const inst of plan.nextInstances) {
-    const k = stateKey(inst.namespace, inst.service);
-    const arr = bySvc.get(k) ?? [];
-    arr.push(inst);
-    bySvc.set(k, arr);
+  // 仅在有副本变更（拉起/自愈/降载）或首次持久化时回写 KV，避免后台周期巡检产生无意义的写放大
+  if (plan.actions.length > 0 || current.length === 0) {
+    const bySvc = new Map<string, ServiceInstance[]>();
+    for (const inst of plan.nextInstances) {
+      const k = stateKey(inst.namespace, inst.service);
+      const arr = bySvc.get(k) ?? [];
+      arr.push(inst);
+      bySvc.set(k, arr);
+    }
+    await Promise.all(
+      specs.map((s) => {
+        const k = stateKey(s.namespace, s.name);
+        return deps.putRecord(k, JSON.stringify({ updatedAt: now, instances: bySvc.get(k) ?? [] }));
+      }),
+    );
   }
-  await Promise.all(
-    specs.map((s) => {
-      const k = stateKey(s.namespace, s.name);
-      return deps.putRecord(k, JSON.stringify({ updatedAt: now, instances: bySvc.get(k) ?? [] }));
-    }),
-  );
 
   if (plan.actions.length > 0) {
     await deps.audit?.({
@@ -484,4 +486,85 @@ export async function verifyAndRecordRtRelease(
     ...(result.approved ? {} : { error: result.reason }),
   });
   return { result, record };
+}
+
+export type ReconcilerStatus = {
+  enabled: boolean;
+  intervalSec: number;
+  runs: number;
+  totalHealed: number;
+  lastRunAt: string | null;
+  lastDesired: number;
+  lastHealthy: number;
+  lastUnschedulable: number;
+  lastError: string | null;
+};
+
+/**
+ * 后台自治长驻服务巡检循环：不重叠执行，检测到节点离线/排空自动跨区自愈，无变更时不产生多余 KV 写入。
+ */
+export function startServiceReconciler(
+  makeDeps: () => ServiceStoreDeps,
+  opts: { intervalSec?: number; actor?: string } = {},
+) {
+  const intervalSec = opts.intervalSec === undefined ? 15 : Math.max(0, Math.round(opts.intervalSec));
+  const state: ReconcilerStatus = {
+    enabled: intervalSec > 0,
+    intervalSec,
+    runs: 0,
+    totalHealed: 0,
+    lastRunAt: null,
+    lastDesired: 0,
+    lastHealthy: 0,
+    lastUnschedulable: 0,
+    lastError: null,
+  };
+  let inflight = false;
+  let stopped = false;
+
+  const tick = async () => {
+    if (inflight || stopped) return;
+    inflight = true;
+    try {
+      const deps = makeDeps();
+      const specs = await listServiceSpecs(deps);
+      state.runs += 1;
+      state.lastRunAt = (deps.now ?? (() => new Date().toISOString()))();
+      if (specs.length === 0) {
+        state.lastDesired = 0;
+        state.lastHealthy = 0;
+        state.lastUnschedulable = 0;
+        state.lastError = null;
+        return;
+      }
+      const { plan } = await reconcileAndPersistServices(deps, { actor: opts.actor ?? "auto-reconciler" });
+      state.totalHealed += plan.totalHealed;
+      state.lastDesired = plan.totalDesired;
+      state.lastHealthy = plan.totalAfterHealthy;
+      state.lastUnschedulable = plan.totalUnschedulable;
+      state.lastError = null;
+    } catch (err) {
+      state.lastError = err instanceof Error ? err.message : String(err);
+    } finally {
+      inflight = false;
+    }
+  };
+
+  let timer: ReturnType<typeof setInterval> | null = null;
+  if (intervalSec > 0) {
+    timer = setInterval(() => void tick(), intervalSec * 1000);
+    timer.unref?.();
+  }
+
+  return {
+    status: (): ReconcilerStatus => ({ ...state }),
+    trigger: () => tick(),
+    stop: () => {
+      stopped = true;
+      if (timer) {
+        clearInterval(timer);
+        timer = null;
+      }
+    },
+  };
 }

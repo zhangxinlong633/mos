@@ -1,5 +1,5 @@
 import { createHash } from "node:crypto";
-import { explain, fits, needOf, softTaintPenalty, wantWasm, type Node, type Program } from "./place.ts";
+import { explain, fits, needOf, softTaintPenalty, wantWasm, type Node, type NodeTaint, type Program, type TaintEffect } from "./place.ts";
 import type { Capacity } from "./resources.ts";
 
 export type WorkerHeartbeat = {
@@ -145,10 +145,41 @@ function isBusy(node: Node): boolean {
   return !!node.load && node.load.active >= node.load.slots;
 }
 
+function encodeTaintLabel(taint: NodeTaint): string | null {
+  const base = taint.value ? `${taint.key}__${taint.value}` : taint.key;
+  const label = `mos.node.taint.${base}.${taint.effect}`;
+  if (label.length > 64 || !/^[\w.-]+$/.test(label)) return null;
+  return label;
+}
+
+function parseTaintLabel(label: string): NodeTaint | null {
+  if (!label.startsWith("mos.node.taint.")) return null;
+  const rest = label.slice("mos.node.taint.".length);
+  const dot = rest.lastIndexOf(".");
+  if (dot <= 0) return null;
+  const effect = rest.slice(dot + 1) as TaintEffect;
+  if (effect !== "NoSchedule" && effect !== "PreferNoSchedule" && effect !== "NoExecute") return null;
+  const left = rest.slice(0, dot);
+  const sep = left.indexOf("__");
+  if (sep >= 0) {
+    const key = left.slice(0, sep);
+    const value = left.slice(sep + 2);
+    return key && value ? { key, value, effect } : null;
+  }
+  return left ? { key: left, effect } : null;
+}
+
 /** 同时给出可查询的节点元数据与所有可领取的任务标签。 */
 export function workerLabels(node: Node): string[] {
   const labels = [`mos.node.os.${node.os}`, `mos.node.arch.${node.arch}`];
   if (node.wasm) labels.push("mos.node.wasm.1");
+  if (node.zone && /^[\w.-]+$/.test(node.zone) && `mos.node.zone.${node.zone}`.length <= 64) {
+    labels.push(`mos.node.zone.${node.zone}`);
+  }
+  for (const taint of node.taints ?? []) {
+    const encoded = encodeTaintLabel(taint);
+    if (encoded) labels.push(encoded);
+  }
   const runtimes = node.wasm ? ["native", "wasm"] : ["native"];
   for (const runtime of runtimes) {
     if (node.capacity) labels.push(capacityLabel(node, runtime, node.capacity));
@@ -178,10 +209,16 @@ export function nodeFromWorker(worker: WorkerHeartbeat): Node | null {
     ...(worker.remainingGpu !== undefined ? { gpu: worker.remainingGpu } : {}),
   };
   const block = valueAfter(labels, "mos.block.");
+  const zone = valueAfter(labels, "mos.node.zone.");
+  const taints = labels
+    .map((label) => parseTaintLabel(label))
+    .filter((t): t is NodeTaint => t !== null);
   const node: Node = {
     id: worker.id, os, arch, wasm: labels.includes("mos.node.wasm.1"), ...load,
     ...(Object.keys(remaining).length ? { remaining } : {}),
     ...(block ? { block } : {}),
+    ...(zone ? { zone } : {}),
+    ...(taints.length ? { taints } : {}),
   };
   const prefix = `mos.cap.native.${os}.${arch}.`;
   const specs = labels.filter((label) => label.startsWith(prefix));

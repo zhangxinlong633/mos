@@ -219,10 +219,23 @@ export type ManagedServiceItem = {
   instances: { id: string; nodeId: string; zone?: string; healthy: boolean; online: boolean }[];
 };
 
+export type ReconcilerStatus = {
+  enabled: boolean;
+  intervalSec: number;
+  runs: number;
+  totalHealed: number;
+  lastRunAt: string | null;
+  lastDesired: number;
+  lastHealthy: number;
+  lastUnschedulable: number;
+  lastError: string | null;
+};
+
 export type ServicesResponse = {
   alert: ShipAlertState;
   onlineNodes: number;
   services: ManagedServiceItem[];
+  reconciler?: ReconcilerStatus;
 };
 
 export type RtReleaseRecord = {
