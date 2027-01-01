@@ -95,6 +95,16 @@ import {
   saveRuntimeSpec,
 } from "../src/replica-store.ts";
 import { DistributedRuntimeCoordinator } from "../src/distributed-runtime.ts";
+import {
+  neoApproveAction,
+  neoApproveList,
+  neoAuditVerify,
+  neoDoctor,
+  neoGoalList,
+  neoGoalStatus,
+  neoTelemetryJson,
+  neoTelemetryProm,
+} from "../src/neo-bridge.ts";
 import { healthPlan } from "../src/health-plan.ts";
 import { searchTaskLogs } from "../src/logs.ts";
 import { capacityOverview } from "../src/capacity.ts";
@@ -1332,11 +1342,12 @@ async function collectMetricsText(): Promise<string> {
   metricsFlight = (async () => {
     const s3Start = Date.now();
     const svcDeps = createKvServiceStoreDeps(env, namespace);
-    const [listed, workers, disk, alertState] = await Promise.all([
+    const [listed, workers, disk, alertState, neoProm] = await Promise.all([
       listTasks(env, namespace).catch(() => ({ jobs: [] as { status?: string }[] })) as Promise<{ jobs?: { status?: string }[] }>,
       listWorkers(env).catch(() => []),
       s3dfsHealth(env).then((res) => ({ res, ms: Date.now() - s3Start })),
       readAlertState(svcDeps).catch(() => ({ level: "normal" as const })),
+      neoTelemetryProm({ neoBin, neoConfig, cwd: root }).catch(() => ""),
     ]);
     const jobs = listed.jobs ?? [];
     const body = (disk.res.body && typeof disk.res.body === "object")
@@ -1345,7 +1356,7 @@ async function collectMetricsText(): Promise<string> {
     const maxSkew = workers.reduce((m, row) => Math.max(m, Math.abs(row.skewMs ?? 0)), 0);
     const recStat = serviceReconciler.status();
     const alertNum = alertState.level === "red-alert" ? 2 : alertState.level === "yellow" ? 1 : 0;
-    const text = renderMetrics({
+    const baseText = renderMetrics({
       queueDepth: jobs.filter((job) => job.status === "queued").length,
       running: jobs.filter((job) => job.status === "running").length,
       succeeded: jobs.filter((job) => job.status === "succeeded").length,
@@ -1365,6 +1376,7 @@ async function collectMetricsText(): Promise<string> {
       servicesUnschedulable: recStat.lastUnschedulable,
       fleetAlertLevel: alertNum,
     });
+    const text = neoProm ? `${baseText}${neoProm}\n` : baseText;
     metricsCache = { text, at: Date.now() };
     return text;
   })().finally(() => {
@@ -1655,6 +1667,7 @@ const server = Bun.serve({
           || url.pathname.startsWith("/api/models/")
           || url.pathname === "/api/runtime/services"
           || url.pathname.startsWith("/api/runtime/services/")
+          || url.pathname.startsWith("/api/neo/approvals/")
         ) && req.method !== "GET";
         const isQuickRunRestricted = url.pathname === "/api/run-command" && env.MOS_QUICK_RUN_SUBMIT?.trim() !== "1";
         const need: GrantRole = url.pathname === "/api/audit"
@@ -1691,6 +1704,65 @@ const server = Bun.serve({
       });
       if (workbench) return workbench;
 
+      if (url.pathname === "/api/neo/doctor" && req.method === "GET") {
+        const res = await neoDoctor({ neoBin, neoConfig, cwd: root });
+        return json(res, res.ok ? 200 : 503);
+      }
+      if (url.pathname === "/api/neo/telemetry" && req.method === "GET") {
+        const res = await neoTelemetryJson({ neoBin, neoConfig, cwd: root });
+        return json(res, res.ok ? 200 : 503);
+      }
+      if (url.pathname === "/api/neo/approvals" && req.method === "GET") {
+        const res = await neoApproveList({ neoBin, neoConfig, cwd: root });
+        return json(res, res.ok ? 200 : 503);
+      }
+      const neoApprAct = url.pathname.match(/^\/api\/neo\/approvals\/([^/]+)\/(sign|reject|exec)$/);
+      if (neoApprAct && req.method === "POST") {
+        const ticketId = decodeURIComponent(neoApprAct[1]!);
+        const action = neoApprAct[2] as "sign" | "reject" | "exec";
+        let body: { role?: string; reason?: string } = {};
+        try {
+          body = await req.json() as typeof body;
+        } catch {
+          // optional empty body
+        }
+        try {
+          const res = await neoApproveAction({ neoBin, neoConfig, cwd: root }, {
+            action,
+            ticketId,
+            by: caller,
+            role: body.role,
+            reason: body.reason,
+          });
+          await writeAudit({
+            action: `neo.approve.${action}`,
+            target: `approval/${ticketId}`,
+            ok: res.ok,
+            detail: { by: caller, role: body.role, reason: body.reason },
+            ...(res.ok ? {} : { error: res.error }),
+          }).catch(() => {});
+          return json(res, res.ok ? 200 : 400);
+        } catch (err) {
+          return json({ ok: false, error: err instanceof Error ? err.message : String(err) }, 400);
+        }
+      }
+      if (url.pathname === "/api/neo/goals" && req.method === "GET") {
+        const res = await neoGoalList({ neoBin, neoConfig, cwd: root });
+        return json(res, res.ok ? 200 : 503);
+      }
+      const neoGoalOne = url.pathname.match(/^\/api\/neo\/goals\/([^/]+)$/);
+      if (neoGoalOne && req.method === "GET") {
+        try {
+          const res = await neoGoalStatus({ neoBin, neoConfig, cwd: root }, decodeURIComponent(neoGoalOne[1]!));
+          return json(res, res.ok ? 200 : 404);
+        } catch (err) {
+          return json({ ok: false, error: err instanceof Error ? err.message : String(err) }, 400);
+        }
+      }
+      if (url.pathname === "/api/neo/audit/verify" && req.method === "GET") {
+        const res = await neoAuditVerify({ neoBin, neoConfig, cwd: root });
+        return json(res, res.ok ? 200 : 500);
+      }
       if (url.pathname === "/api/status") {
         return json(await buildStatus());
       }

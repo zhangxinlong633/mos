@@ -1,0 +1,36 @@
+// Matrix-OS + 新版 NeoAgent 多模型池与降智自动升级示例配置：
+// 1. 一线免费/低延迟模型直接指向 Mos Gateway 托管的本地 OpenAI API（如 gemma-4-e2b-it-4bit）；
+// 2. 遇到高难度任务或 Neo 实时认知 Telemetry 检测到降智时，自动 escalate_to 升级到高档云端模型；
+// 3. 复制为 .neo/config.json5 并填入密钥即可启用。
+{
+  // 默认一线模型：指向本机或局域网 Mos 模型网关 /v1
+  model: {
+    alias: "mos-local",
+    base_url: "http://127.0.0.1:9780/v1",
+    api_key: "mos_sk_replace_with_your_key",
+    name: "gemma-4-e2b-it-4bit",
+    tier: 2,
+    driver: "local_compact"
+  },
+  // 多模型池：本地低成本模型 + 云端强模型兜底（供 DAG 节点 min_tier 与 escalate_to 使用）
+  models: [
+    {
+      alias: "mos-local",
+      base_url: "http://127.0.0.1:9780/v1",
+      api_key: "mos_sk_replace_with_your_key",
+      name: "gemma-4-e2b-it-4bit",
+      tier: 2,
+      driver: "local_compact"
+    },
+    {
+      alias: "cloud-pro",
+      base_url: "https://api.deepseek.com/v1",
+      api_key: "sk-replace-with-cloud-key",
+      name: "deepseek-chat",
+      tier: 4,
+      driver: "openai_standard"
+    }
+  ],
+  capabilities_dir: "capabilities",
+  dags_dir: "dags"
+}
