@@ -5,6 +5,7 @@ Matrix-OS，简写 Mos。它是 Decentralized Distributed Operating System，中
 | 文档 | 回答的问题 |
 | --- | --- |
 | [约束](../CONSTRAINTS.md) | 哪些规则不能破 |
+| [定位与杀手级应用](vision.md) | Mos 和 K8s 的核心取舍、平台与业务边界、三大杀手级场景与落地路径 |
 | [能做什么](scope.md) | 程序交上来以后，哪些场景成立，哪些做不到 |
 | [一件事怎样走完](architecture.md) | 四项业务在一次提交里怎样接力 |
 | [热数据和慢货放哪](storage.md) | 本机盘、s3dfs、dleveldb 怎么分；路径是 item，不是一切皆文件 |
