@@ -320,6 +320,15 @@ export type RuntimeReplicaView = {
   logs: string[];
 };
 
+export type PublishedEndpointView = {
+  id: string;
+  nodeId: string;
+  zone?: string;
+  url: string;
+  port: number | null;
+  state: "starting" | "ready" | "unhealthy" | "draining" | "stopped" | "error";
+};
+
 export type RuntimeServiceView = {
   spec: {
     name: string;
@@ -334,10 +343,19 @@ export type RuntimeServiceView = {
     enabled: boolean;
   };
   routePrefix: string;
-  readyReplicas: number;
-  totalReplicas: number;
+  desiredReplicas: number;
+  clusterReadyReplicas: number;
+  clusterTotalReplicas: number;
   phase: "ready" | "starting" | "degraded" | "stopped" | "error";
-  replicas: RuntimeReplicaView[];
+  assignment: {
+    totalDesired: number;
+    byNode: Record<string, number>;
+    nodeZones: Record<string, string>;
+  };
+  endpoints: PublishedEndpointView[];
+  localView?: {
+    replicas: RuntimeReplicaView[];
+  } | null;
   stats: {
     requests: number;
     errors: number;

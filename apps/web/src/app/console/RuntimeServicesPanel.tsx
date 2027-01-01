@@ -10,6 +10,7 @@ type Props = {
 export function RuntimeServicesPanel({ showToast }: Props) {
   const [services, setServices] = useState<RuntimeServiceView[]>([]);
   const [origin, setOrigin] = useState("");
+  const [selfNode, setSelfNode] = useState("");
   const [busy, setBusy] = useState(false);
   const [inspectName, setInspectName] = useState<string | null>(null);
 
@@ -25,9 +26,10 @@ export function RuntimeServicesPanel({ showToast }: Props) {
 
   const load = useCallback(async () => {
     try {
-      const res = await apiFetch<{ services: RuntimeServiceView[]; origin: string }>("/api/runtime/services");
+      const res = await apiFetch<{ services: RuntimeServiceView[]; origin: string; selfNodeId?: string }>("/api/runtime/services");
       setServices(res.services ?? []);
       setOrigin(res.origin || (typeof window !== "undefined" ? window.location.origin : ""));
+      if (res.selfNodeId) setSelfNode(res.selfNodeId);
     } catch {
       // ignore
     }
@@ -130,9 +132,9 @@ export function RuntimeServicesPanel({ showToast }: Props) {
     <div className="card">
       <div className="card-head">
         <div>
-          <h2 className="card-title">通用“不掉线 + 多副本”运行底座（业务无关 · 任意命令托管）</h2>
+          <h2 className="card-title">跨物理机“不掉线 + 多副本”运行底座（业务无关 · 分布式水平扩展）</h2>
           <span className="card-sub">
-            平台只负责多副本常驻、探活摘流、崩溃自愈、无损扩缩容、先启后停滚动重启与不断流 HTTP/SSE 路由；里面跑什么由业务自己决定
+            提交一份 replicas 声明，全集群物理机自动跨区认领副本、租约注册发现、整机断电自动切备并在存活节点补齐{selfNode ? ` · 本机节点 ${selfNode}` : ""}
           </span>
         </div>
         <button type="button" className="btn btn-sm btn-ghost" onClick={() => void load()}>刷新</button>
@@ -155,24 +157,29 @@ export function RuntimeServicesPanel({ showToast }: Props) {
                 <td className="mono">
                   <div><strong>{s.spec.name}</strong></div>
                   <div style={{ display: "flex", flexWrap: "wrap", gap: "0.25rem", marginTop: "0.25rem" }}>
-                    {s.replicas.map((r) => (
+                    {s.endpoints.map((ep) => (
                       <span
-                        key={r.id}
-                        className={`pill ${r.state === "ready" ? "pill-ok" : r.state === "starting" ? "pill-warn" : "pill-bad"}`}
+                        key={ep.id}
+                        className={`pill ${ep.state === "ready" ? "pill-ok" : ep.state === "starting" ? "pill-warn" : "pill-bad"}`}
                         style={{ fontSize: "0.68rem", padding: "0.1rem 0.35rem" }}
-                        title={`${r.endpoint} pid=${r.pid ?? "ext"} restarts=${r.restarts}`}
+                        title={`${ep.url} (${ep.nodeId}${ep.zone ? `@${ep.zone}` : ""})`}
                       >
-                        {r.port ? `:${r.port}` : r.id} {r.restarts > 0 ? `(↻${r.restarts})` : ""}
+                        {ep.nodeId}{ep.port ? `:${ep.port}` : ""}
                       </span>
                     ))}
                   </div>
+                  {Object.keys(s.assignment?.byNode ?? {}).length > 1 ? (
+                    <div className="text-muted" style={{ fontSize: "0.68rem", marginTop: "0.2rem" }}>
+                      跨机分派：{Object.entries(s.assignment.byNode).map(([nid, c]) => `${nid}×${c}`).join(" · ")}
+                    </div>
+                  ) : null}
                 </td>
                 <td className="mono" style={{ fontSize: "0.76rem" }}>
                   <code>{origin}{s.routePrefix}</code>
                 </td>
                 <td className="mono">
                   <span className={`pill ${s.phase === "ready" ? "pill-ok" : s.phase === "degraded" || s.phase === "starting" ? "pill-warn" : "pill-bad"}`}>
-                    {s.readyReplicas} / {s.totalReplicas}
+                    {s.clusterReadyReplicas} / {s.desiredReplicas}
                   </span>
                 </td>
                 <td className="mono text-muted" style={{ fontSize: "0.76rem" }}>
@@ -202,7 +209,7 @@ export function RuntimeServicesPanel({ showToast }: Props) {
             <strong className="mono">副本日志：{inspected.spec.name}</strong>
             <button type="button" className="btn btn-sm btn-ghost" onClick={() => setInspectName(null)}>收起</button>
           </div>
-          {inspected.replicas.map((r) => (
+          {(inspected.localView?.replicas ?? []).map((r) => (
             <div key={r.id} style={{ marginBottom: "0.45rem" }}>
               <div className="text-muted mono" style={{ fontSize: "0.72rem" }}>{r.id} · {r.endpoint} · pid={r.pid ?? "—"} · state={r.state}</div>
               <pre className="mono" style={{ fontSize: "0.71rem", maxHeight: 130, overflow: "auto", margin: 0, whiteSpace: "pre-wrap" }}>
@@ -210,6 +217,9 @@ export function RuntimeServicesPanel({ showToast }: Props) {
               </pre>
             </div>
           ))}
+          {(inspected.localView?.replicas ?? []).length === 0 ? (
+            <div className="text-muted" style={{ fontSize: "0.76rem" }}>本机未承载该服务副本（由集群其他节点运行）。</div>
+          ) : null}
         </div>
       ) : null}
 

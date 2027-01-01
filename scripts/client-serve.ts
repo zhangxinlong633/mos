@@ -27,10 +27,10 @@ import {
   submitTask,
 } from "../src/client.ts";
 import { submitGuiLocal } from "../src/gui/submit.ts";
-import { wantGui, type Program } from "../src/place.ts";
+import { wantGui, type Node, type Program } from "../src/place.ts";
 import { handleWorkbench } from "./neo-workbench-api.ts";
 import { AuditEntry, formatAuditLine, sortAuditEntries } from "../src/audit.ts";
-import type { NodeIdentity } from "../src/node-identity.ts";
+import { localNodeId, type NodeIdentity } from "../src/node-identity.ts";
 import { cargoLine, taskStateLine } from "../src/status-view.ts";
 import { buildTaskRecord, inferState, isVerified, jobOutputKeys, type FileRef, type TaskRecord } from "../src/task-record.ts";
 import { foldStardustStatus, type MosTaskState } from "../src/task-state.ts";
@@ -94,6 +94,7 @@ import {
   listRuntimeSpecs,
   saveRuntimeSpec,
 } from "../src/replica-store.ts";
+import { DistributedRuntimeCoordinator } from "../src/distributed-runtime.ts";
 import { healthPlan } from "../src/health-plan.ts";
 import { searchTaskLogs } from "../src/logs.ts";
 import { capacityOverview } from "../src/capacity.ts";
@@ -1271,13 +1272,29 @@ const modelManager = new ModelProcessManager({
   },
 });
 
+const selfNodeId = localNodeId(env);
+const advertiseHost = (env.MOS_ADVERTISE_HOST || env.MOS_PUBLIC_HOST || lanAddresses()[0] || "127.0.0.1").trim();
 const replicaRuntime = new ReplicaRuntime({
   root,
+  host: advertiseHost === "127.0.0.1" ? "127.0.0.1" : "0.0.0.0",
   basePort: Number(env.MOS_RUNTIME_PORT_BASE ?? process.env.MOS_RUNTIME_PORT_BASE ?? "19100") || 19100,
   maxPort: 19999,
 });
 
-// 启动时自动拉起已持久化且启用的在线模型与通用多副本常驻服务
+const distributedRuntime = new DistributedRuntimeCoordinator({
+  kv: modelKv,
+  runtime: replicaRuntime,
+  selfNodeId,
+  advertiseHost,
+  zone: (env.MOS_ZONE || env.MOS_BAY || "").trim() || undefined,
+  listOnlineNodes: async () => {
+    const workers = await listWorkers(env).catch(() => []);
+    return workers.map((w) => nodeFromWorker(w)).filter((n): n is Node => n !== null);
+  },
+  syncIntervalMs: env.MOS_RUNTIME_SYNC_MS !== undefined ? Number(env.MOS_RUNTIME_SYNC_MS) : 5000,
+});
+
+// 启动时自动拉起已持久化且启用的在线模型，并触发首轮跨机常驻多副本同步
 void listModelSpecs(modelKv)
   .then(async (specs) => {
     for (const spec of specs) {
@@ -1290,17 +1307,9 @@ void listModelSpecs(modelKv)
   })
   .catch(() => {});
 
-void listRuntimeSpecs(modelKv)
-  .then(async (specs) => {
-    for (const spec of specs) {
-      if (spec.enabled) {
-        await replicaRuntime.apply(spec).catch((err) => {
-          console.error(`自动拉起常驻服务 ${spec.name} 失败:`, err instanceof Error ? err.message : err);
-        });
-      }
-    }
-  })
-  .catch(() => {});
+void distributedRuntime.syncOnce().catch((err) => {
+  console.error("首轮跨机常驻服务同步失败:", err instanceof Error ? err.message : err);
+});
 
 async function collectMetricsText(): Promise<string> {
   const now = Date.now();
@@ -1440,10 +1449,10 @@ const server = Bun.serve({
         return res;
       }
 
-      // 通用不掉线多副本业务服务对外路由（如 /svc/<name>/* 或业务声明的任意 routePrefix）
-      const matchedRuntime = replicaRuntime.matchRoute(url.pathname);
+      // 通用不掉线多副本业务服务全集群跨机路由（如 /svc/<name>/* 或业务声明的任意 routePrefix）
+      const matchedRuntime = await distributedRuntime.matchClusterRoute(url.pathname);
       if (matchedRuntime) {
-        const svcName = matchedRuntime.service.spec.name;
+        const svcName = matchedRuntime.spec.name;
         const authHeader = req.headers.get("authorization") ?? "";
         const bearer = authHeader.replace(/^Bearer\s+/i, "").trim();
         let apiActor = "anonymous";
@@ -1461,17 +1470,24 @@ const server = Bun.serve({
           const cookieSess = await verifyActiveSession(env, sessionFromRequest(req)).catch(() => null);
           if (cookieSess) {
             apiActor = cookieSess.name;
-          } else if (matchedRuntime.service.spec.publicApi && (loginEnabled(env) || gatewayToken)) {
+          } else if (matchedRuntime.spec.publicApi && (loginEnabled(env) || gatewayToken)) {
             return json({ error: "需要有效的 API Key（Authorization: Bearer mos_sk_...）或登录会话" }, 401);
           }
         }
-        const proxied = await replicaRuntime.proxyHttp(req, url.pathname, url.search);
+        const proxied = await distributedRuntime.proxyClusterHttp(req, url.pathname, url.search);
         if (proxied) {
           void writeAudit({
             action: "runtime.proxy",
             target: `svc/${svcName}`,
             ok: proxied.ok,
-            detail: { by: apiActor, method: req.method, path: url.pathname, status: proxied.status, replica: proxied.headers.get("x-mos-replica") ?? undefined },
+            detail: {
+              by: apiActor,
+              method: req.method,
+              path: url.pathname,
+              status: proxied.status,
+              node: proxied.headers.get("x-mos-node") ?? undefined,
+              replica: proxied.headers.get("x-mos-replica") ?? undefined,
+            },
           }).catch(() => {});
           return proxied;
         }
@@ -2158,7 +2174,9 @@ const server = Bun.serve({
       if (url.pathname === "/api/runtime/services" && req.method === "GET") {
         await replicaRuntime.probeAll().catch(() => {});
         return json({
-          services: replicaRuntime.listViews(),
+          services: await distributedRuntime.listClusterViews(),
+          selfNodeId,
+          advertiseHost,
           origin: `${gatewayScheme}://${reqHost}`,
         });
       }
@@ -2189,14 +2207,16 @@ const server = Bun.serve({
             createdAt: nowIso,
             updatedAt: nowIso,
           });
-          const view = await replicaRuntime.apply(spec);
+          await distributedRuntime.syncOnce();
+          const views = await distributedRuntime.listClusterViews();
+          const view = views.find((v) => v.spec.name === spec.name) ?? null;
           await writeAudit({
             action: "runtime.service.apply",
             target: `runtime/${spec.name}`,
             ok: true,
-            detail: { by: caller, replicas: spec.replicas, routePrefix: view.routePrefix },
+            detail: { by: caller, replicas: spec.replicas, routePrefix: view?.routePrefix, assignment: view?.assignment.byNode },
           }).catch(() => {});
-          return json({ ok: true, service: view, endpoint: `${gatewayScheme}://${reqHost}${view.routePrefix}` }, 201);
+          return json({ ok: true, service: view, endpoint: `${gatewayScheme}://${reqHost}${view?.routePrefix ?? `/svc/${spec.name}`}` }, 201);
         } catch (err) {
           return json({ error: err instanceof Error ? err.message : String(err) }, 400);
         }
@@ -2211,9 +2231,18 @@ const server = Bun.serve({
           return json({ error: "请求体不是合法 JSON" }, 400);
         }
         try {
-          const view = await replicaRuntime.scale(name, Number(body.replicas ?? 1));
-          await saveRuntimeSpec(modelKv, view.spec);
-          await writeAudit({ action: "runtime.service.scale", target: `runtime/${name}`, ok: true, detail: { by: caller, replicas: view.spec.replicas } }).catch(() => {});
+          const specs = await listRuntimeSpecs(modelKv);
+          const found = specs.find((s) => s.name === name);
+          if (!found) return json({ error: `未找到服务 ${name}` }, 404);
+          const next = await saveRuntimeSpec(modelKv, {
+            ...found,
+            replicas: Number(body.replicas ?? 1),
+            updatedAt: new Date().toISOString(),
+          });
+          await distributedRuntime.syncOnce();
+          const views = await distributedRuntime.listClusterViews();
+          const view = views.find((v) => v.spec.name === name) ?? null;
+          await writeAudit({ action: "runtime.service.scale", target: `runtime/${name}`, ok: true, detail: { by: caller, replicas: next.replicas, assignment: view?.assignment.byNode } }).catch(() => {});
           return json({ ok: true, service: view });
         } catch (err) {
           return json({ error: err instanceof Error ? err.message : String(err) }, 400);
@@ -2224,6 +2253,7 @@ const server = Bun.serve({
         const name = decodeURIComponent(rtRolloutMatch[1]!);
         try {
           const out = await replicaRuntime.rollingRestart(name);
+          await distributedRuntime.syncOnce();
           await writeAudit({ action: "runtime.service.rollout", target: `runtime/${name}`, ok: true, detail: { by: caller, replaced: out.replaced } }).catch(() => {});
           return json({ ok: true, ...out });
         } catch (err) {
@@ -2234,8 +2264,8 @@ const server = Bun.serve({
       if (rtDelMatch && req.method === "DELETE") {
         const name = decodeURIComponent(rtDelMatch[1]!);
         try {
-          await replicaRuntime.remove(name);
           await deleteRuntimeSpec(modelKv, name);
+          await distributedRuntime.syncOnce();
           await writeAudit({ action: "runtime.service.delete", target: `runtime/${name}`, ok: true, detail: { by: caller } }).catch(() => {});
           return json({ ok: true, name });
         } catch (err) {
@@ -2834,7 +2864,11 @@ function gracefulShutdown(signal: string) {
   console.log(`收到 ${signal}，正在优雅停止托管模型与在途请求…`);
   const forceTimer = setTimeout(() => process.exit(0), 5000);
   forceTimer.unref();
-  Promise.allSettled([replicaRuntime.stopAll(), modelManager.stopAll(), Promise.resolve(server.stop(false))]).finally(() => process.exit(0));
+  Promise.allSettled([
+    distributedRuntime.stop().then(() => replicaRuntime.stopAll()),
+    modelManager.stopAll(),
+    Promise.resolve(server.stop(false)),
+  ]).finally(() => process.exit(0));
 }
 process.on("SIGTERM", () => gracefulShutdown("SIGTERM"));
 process.on("SIGINT", () => gracefulShutdown("SIGINT"));
