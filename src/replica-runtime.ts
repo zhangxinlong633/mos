@@ -9,6 +9,14 @@
  */
 import path from "node:path";
 import type { Resources } from "./resources.ts";
+import {
+  checkpointStateToS3,
+  hydrateStateFromS3,
+  prepareArtifactFromS3,
+  type ArtifactSpec,
+  type S3StorageAdapter,
+  type StateSpec,
+} from "./runtime-storage.ts";
 
 export type ReplicaHealthSpec = {
   /** HTTP 探活路径（例如 "/health"、"/v1/models"）；留空则仅按进程存活判定 */
@@ -28,6 +36,10 @@ export type ReplicaServiceSpec = {
   upstreams?: string[];
   cwd?: string;
   env?: Record<string, string>;
+  /** 程序包存放在 S3DFS：各物理机自动拉取、校验 SHA-256、本地缓存解压到 {ARTIFACT_DIR} */
+  artifact?: ArtifactSpec;
+  /** 程序状态存放在 S3DFS：启动自动恢复到 {STATE_DIR}，运行中按变更周期快照回存，停机自动落盘 */
+  state?: StateSpec;
   /** 期望常驻副本数（0–32） */
   replicas: number;
   health?: ReplicaHealthSpec;
@@ -69,6 +81,16 @@ export type ReplicaServiceView = {
   totalReplicas: number;
   phase: "ready" | "starting" | "degraded" | "stopped" | "error";
   replicas: ReplicaView[];
+  storage?: {
+    artifactDir?: string;
+    artifactSha256?: string;
+    artifactCached?: boolean;
+    stateDir?: string;
+    stateRestored?: boolean;
+    lastStateSyncAt?: string | null;
+    stateSyncCount?: number;
+    lastStateError?: string | null;
+  };
   stats: {
     requests: number;
     errors: number;
@@ -98,14 +120,17 @@ export function normalizeRoutePrefix(name: string, raw?: string): string {
 
 export function renderCommandTemplate(
   command: string[],
-  vars: { host: string; port: number; index: number; name: string },
+  vars: { host: string; port: number; index: number; name: string; artifactDir?: string; artifactFile?: string; stateDir?: string },
 ): string[] {
   return command.map((part) =>
     part
       .replaceAll("{HOST}", vars.host)
       .replaceAll("{PORT}", String(vars.port))
       .replaceAll("{REPLICA_INDEX}", String(vars.index))
-      .replaceAll("{SERVICE_NAME}", vars.name),
+      .replaceAll("{SERVICE_NAME}", vars.name)
+      .replaceAll("{ARTIFACT_DIR}", vars.artifactDir ?? "")
+      .replaceAll("{ARTIFACT_FILE}", vars.artifactFile ?? "")
+      .replaceAll("{STATE_DIR}", vars.stateDir ?? ""),
   );
 }
 
@@ -132,6 +157,18 @@ type LiveService = {
   replicas: LiveReplica[];
   rrCursor: number;
   nextIndex: number;
+  artifactDir?: string;
+  artifactFile?: string;
+  artifactSha256?: string;
+  artifactCached?: boolean;
+  stateDir?: string;
+  stateRestored?: boolean;
+  lastStateHash?: string | null;
+  lastStateSyncAt?: string | null;
+  stateSyncCount: number;
+  lastStateError?: string | null;
+  stateTimer: ReturnType<typeof setInterval> | null;
+  stateSyncing: boolean;
   stats: {
     requests: number;
     errors: number;
@@ -172,6 +209,8 @@ export class ReplicaRuntime {
   private nextPort: number;
   private host: string;
   private probeTimer: ReturnType<typeof setInterval> | null = null;
+  private artifactCacheDir: string;
+  private stateRootDir: string;
 
   constructor(
     private opts: {
@@ -180,10 +219,15 @@ export class ReplicaRuntime {
       maxPort?: number;
       host?: string;
       probeIntervalMs?: number;
+      storage?: S3StorageAdapter;
+      artifactCacheDir?: string;
+      stateRootDir?: string;
     },
   ) {
     this.nextPort = opts.basePort ?? 19100;
     this.host = opts.host ?? "127.0.0.1";
+    this.artifactCacheDir = opts.artifactCacheDir ?? path.join(opts.root, "var/runtime-artifacts");
+    this.stateRootDir = opts.stateRootDir ?? path.join(opts.root, "var/runtime-state");
     const interval = opts.probeIntervalMs ?? 5000;
     if (interval > 0) {
       this.probeTimer = setInterval(() => void this.probeAll(), interval);
@@ -238,6 +282,8 @@ export class ReplicaRuntime {
       && JSON.stringify(existing.spec.command ?? []) === JSON.stringify(spec.command ?? [])
       && JSON.stringify(existing.spec.upstreams ?? []) === JSON.stringify(spec.upstreams ?? [])
       && JSON.stringify(existing.spec.env ?? {}) === JSON.stringify(spec.env ?? {})
+      && JSON.stringify(existing.spec.artifact ?? null) === JSON.stringify(spec.artifact ?? null)
+      && JSON.stringify(existing.spec.state ?? null) === JSON.stringify(spec.state ?? null)
       && existing.spec.cwd === spec.cwd,
     );
 
@@ -256,8 +302,41 @@ export class ReplicaRuntime {
       replicas: [],
       rrCursor: 0,
       nextIndex: 0,
+      stateSyncCount: 0,
+      stateTimer: null,
+      stateSyncing: false,
       stats: { requests: 0, errors: 0, failovers: 0, lastLatencyMs: null, totalLatencyMs: 0 },
     };
+
+    // 1. 准备 S3DFS 程序包（如声明 artifact）
+    if (spec.enabled && spec.artifact?.key) {
+      if (!this.opts.storage) {
+        throw new Error("服务声明了 S3DFS artifact，但当前运行引擎未注入存储适配器");
+      }
+      const prep = await prepareArtifactFromS3(spec.artifact, this.artifactCacheDir, this.opts.storage);
+      live.artifactDir = prep.artifactDir;
+      live.artifactFile = prep.entryFile;
+      live.artifactSha256 = prep.sha256;
+      live.artifactCached = prep.cached;
+    }
+
+    // 2. 启动前从 S3DFS 恢复程序状态（如声明 state）
+    if (spec.enabled && spec.state?.key) {
+      if (!this.opts.storage) {
+        throw new Error("服务声明了 S3DFS state，但当前运行引擎未注入存储适配器");
+      }
+      const stateDir = path.join(this.stateRootDir, name);
+      const hydrated = await hydrateStateFromS3(spec.state, stateDir, this.opts.storage);
+      live.stateDir = hydrated.stateDir;
+      live.stateRestored = hydrated.restored;
+      live.lastStateHash = hydrated.sha256;
+      const syncSec = spec.state.syncIntervalSec === undefined ? 30 : Math.max(0, Math.round(spec.state.syncIntervalSec));
+      if (syncSec > 0) {
+        live.stateTimer = setInterval(() => void this.checkpointService(live), syncSec * 1000);
+        live.stateTimer.unref?.();
+      }
+    }
+
     this.services.set(name, live);
 
     if (!spec.enabled) return this.viewOf(name)!;
@@ -386,8 +465,13 @@ export class ReplicaRuntime {
       port: replica.port,
       index: replica.index,
       name: live.spec.name,
+      artifactDir: live.artifactDir,
+      artifactFile: live.artifactFile,
+      stateDir: live.stateDir,
     });
-    const cwd = live.spec.cwd ? path.resolve(this.opts.root, live.spec.cwd) : this.opts.root;
+    const cwd = live.spec.cwd
+      ? path.resolve(this.opts.root, live.spec.cwd)
+      : (live.artifactDir ?? this.opts.root);
     const env: Record<string, string | undefined> = {
       ...process.env,
       ...(live.spec.env ?? {}),
@@ -396,6 +480,9 @@ export class ReplicaRuntime {
       MOS_SERVICE_NAME: live.spec.name,
       MOS_REPLICA_ID: replica.id,
       MOS_REPLICA_INDEX: String(replica.index),
+      ...(live.artifactDir ? { MOS_ARTIFACT_DIR: live.artifactDir } : {}),
+      ...(live.artifactFile ? { MOS_ARTIFACT_FILE: live.artifactFile } : {}),
+      ...(live.stateDir ? { MOS_STATE_DIR: live.stateDir } : {}),
     };
     pushLogs(replica.logs, `[mos-runtime] spawn: ${cmd.join(" ")}`);
     try {
@@ -465,11 +552,46 @@ export class ReplicaRuntime {
     this.releasePort(replica.port);
   }
 
+  /** 手动或定时把服务当前 {STATE_DIR} 快照回存至 S3DFS（内容未变化时自动跳过上传）。 */
+  async checkpointNow(name: string): Promise<{ uploaded: boolean; sha256: string | null; bytes: number }> {
+    const live = this.services.get(name);
+    if (!live) throw new Error(`未找到服务 ${name}`);
+    return this.checkpointService(live);
+  }
+
+  private async checkpointService(live: LiveService): Promise<{ uploaded: boolean; sha256: string | null; bytes: number }> {
+    if (!live.spec.state?.key || !live.stateDir || !this.opts.storage || live.stateSyncing) {
+      return { uploaded: false, sha256: live.lastStateHash ?? null, bytes: 0 };
+    }
+    live.stateSyncing = true;
+    try {
+      const res = await checkpointStateToS3(live.spec.state, live.stateDir, this.opts.storage, live.lastStateHash);
+      if (res.uploaded) {
+        live.lastStateHash = res.sha256;
+        live.lastStateSyncAt = new Date().toISOString();
+        live.stateSyncCount += 1;
+        live.lastStateError = null;
+      }
+      return res;
+    } catch (err) {
+      live.lastStateError = err instanceof Error ? err.message : String(err);
+      return { uploaded: false, sha256: live.lastStateHash ?? null, bytes: 0 };
+    } finally {
+      live.stateSyncing = false;
+    }
+  }
+
   async remove(name: string): Promise<void> {
     const live = this.services.get(name);
     if (!live) return;
     this.services.delete(name);
+    if (live.stateTimer) {
+      clearInterval(live.stateTimer);
+      live.stateTimer = null;
+    }
     await Promise.all(live.replicas.map((r) => this.stopReplica(r)));
+    // 业务进程优雅退出后做最后一次状态快照回存至 S3DFS，保证跨机漂移不丢数据
+    await this.checkpointService(live).catch(() => {});
   }
 
   async stopAll(): Promise<void> {
@@ -647,6 +769,20 @@ export class ReplicaRuntime {
         lastError: r.lastError,
         logs: [...r.logs],
       })),
+      ...((live.artifactDir || live.stateDir)
+        ? {
+            storage: {
+              ...(live.artifactDir ? { artifactDir: live.artifactDir, artifactSha256: live.artifactSha256, artifactCached: live.artifactCached } : {}),
+              ...(live.stateDir ? {
+                stateDir: live.stateDir,
+                stateRestored: live.stateRestored,
+                lastStateSyncAt: live.lastStateSyncAt ?? null,
+                stateSyncCount: live.stateSyncCount,
+                lastStateError: live.lastStateError ?? null,
+              } : {}),
+            },
+          }
+        : {}),
       stats: {
         requests: live.stats.requests,
         errors: live.stats.errors,

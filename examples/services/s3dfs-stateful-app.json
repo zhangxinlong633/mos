@@ -1,0 +1,33 @@
+{
+  "name": "s3dfs-stateful-app",
+  "namespace": "mos",
+  "artifact": {
+    "bucket": "files",
+    "key": "apps/my-app-v1.tar.gz"
+  },
+  "state": {
+    "bucket": "files",
+    "key": "state/my-app/snapshot.tar.gz",
+    "syncIntervalSec": 30
+  },
+  "command": [
+    "bun",
+    "server.ts",
+    "--host",
+    "{HOST}",
+    "--port",
+    "{PORT}",
+    "--data-dir",
+    "{STATE_DIR}"
+  ],
+  "replicas": 2,
+  "health": {
+    "path": "/health",
+    "timeoutMs": 2000,
+    "failThreshold": 2
+  },
+  "routePrefix": "/svc/my-app",
+  "stripPrefix": true,
+  "publicApi": true,
+  "enabled": true
+}

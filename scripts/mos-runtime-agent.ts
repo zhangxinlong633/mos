@@ -7,7 +7,7 @@
  */
 import { networkInterfaces } from "node:os";
 import path from "node:path";
-import { listWorkers, openClient } from "../src/client.ts";
+import { getFileBytes, listWorkers, openClient, putFile } from "../src/client.ts";
 import { DistributedRuntimeCoordinator } from "../src/distributed-runtime.ts";
 import { createHybridModelKv } from "../src/model-store.ts";
 import { localNodeId } from "../src/node-identity.ts";
@@ -37,11 +37,21 @@ const selfNodeId = localNodeId(env);
 const advertiseHost = (env.MOS_ADVERTISE_HOST || env.MOS_PUBLIC_HOST || firstLanIp()).trim();
 const zone = (env.MOS_ZONE || env.MOS_BAY || "").trim() || undefined;
 const kv = createHybridModelKv(env, namespace, path.join(root, "var/models-state.json"));
+const s3Storage = {
+  async getBytes(bucket: string, key: string): Promise<Uint8Array | null> {
+    const res = await getFileBytes(env, namespace, bucket, key);
+    return res ? new Uint8Array(res.bytes) : null;
+  },
+  async putBytes(bucket: string, key: string, bytes: Uint8Array): Promise<void> {
+    await putFile(env, namespace, bucket, key, bytes);
+  },
+};
 const runtime = new ReplicaRuntime({
   root,
   host: advertiseHost === "127.0.0.1" ? "127.0.0.1" : "0.0.0.0",
   basePort: Number(env.MOS_RUNTIME_PORT_BASE ?? process.env.MOS_RUNTIME_PORT_BASE ?? "19100") || 19100,
   maxPort: 19999,
+  storage: s3Storage,
 });
 const coordinator = new DistributedRuntimeCoordinator({
   kv,

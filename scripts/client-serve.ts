@@ -1263,12 +1263,23 @@ const serviceReconciler = startServiceReconciler(
 
 const modelKv = createHybridModelKv(env, namespace, path.join(root, "var/models-state.json"));
 const modelKeyAuth = createModelApiKeyAuthorizer(modelKv);
+const s3Storage = {
+  async getBytes(bucket: string, key: string): Promise<Uint8Array | null> {
+    const res = await getFileBytes(env, namespace, bucket, key);
+    return res ? new Uint8Array(res.bytes) : null;
+  },
+  async putBytes(bucket: string, key: string, bytes: Uint8Array): Promise<void> {
+    await putFile(env, namespace, bucket, key, bytes);
+  },
+};
+
 const modelManager = new ModelProcessManager({
   root,
   basePort: Number(env.MOS_MODEL_PORT_BASE ?? process.env.MOS_MODEL_PORT_BASE ?? "18100") || 18100,
   downloadS3: async (bucket, key) => {
-    const res = await getFileBytes(env, bucket, key);
-    return new Uint8Array(res.bytes);
+    const bytes = await s3Storage.getBytes(bucket, key);
+    if (!bytes) throw new Error(`S3DFS 未找到对象 ${bucket}/${key}`);
+    return bytes;
   },
 });
 
@@ -1279,6 +1290,7 @@ const replicaRuntime = new ReplicaRuntime({
   host: advertiseHost === "127.0.0.1" ? "127.0.0.1" : "0.0.0.0",
   basePort: Number(env.MOS_RUNTIME_PORT_BASE ?? process.env.MOS_RUNTIME_PORT_BASE ?? "19100") || 19100,
   maxPort: 19999,
+  storage: s3Storage,
 });
 
 const distributedRuntime = new DistributedRuntimeCoordinator({
@@ -2181,7 +2193,15 @@ const server = Bun.serve({
         });
       }
       if (url.pathname === "/api/runtime/services" && req.method === "POST") {
-        let body: Partial<ReplicaServiceSpec> & { healthPath?: string };
+        let body: Partial<ReplicaServiceSpec> & {
+          healthPath?: string;
+          artifactBucket?: string;
+          artifactKey?: string;
+          artifactSha256?: string;
+          stateBucket?: string;
+          stateKey?: string;
+          stateSyncSec?: number;
+        };
         try {
           body = await req.json() as typeof body;
         } catch {
@@ -2191,6 +2211,24 @@ const server = Bun.serve({
           const name = cleanRuntimeServiceName(String(body.name ?? ""));
           const nowIso = new Date().toISOString();
           const healthPath = body.health?.path ?? body.healthPath;
+          const artifact = body.artifact?.key
+            ? body.artifact
+            : body.artifactKey?.trim()
+              ? {
+                  bucket: body.artifactBucket?.trim() || "files",
+                  key: body.artifactKey.trim(),
+                  ...(body.artifactSha256?.trim() ? { sha256: body.artifactSha256.trim() } : {}),
+                }
+              : undefined;
+          const state = body.state?.key
+            ? body.state
+            : body.stateKey?.trim()
+              ? {
+                  bucket: body.stateBucket?.trim() || "files",
+                  key: body.stateKey.trim(),
+                  ...(body.stateSyncSec !== undefined ? { syncIntervalSec: Number(body.stateSyncSec) } : {}),
+                }
+              : undefined;
           const spec = await saveRuntimeSpec(modelKv, {
             name,
             namespace: String(body.namespace ?? reqNs).trim() || reqNs,
@@ -2198,6 +2236,8 @@ const server = Bun.serve({
             ...(Array.isArray(body.upstreams) && body.upstreams.length ? { upstreams: body.upstreams.map(String) } : {}),
             ...(body.cwd ? { cwd: String(body.cwd) } : {}),
             ...(body.env && typeof body.env === "object" ? { env: body.env } : {}),
+            ...(artifact ? { artifact } : {}),
+            ...(state ? { state } : {}),
             replicas: Number(body.replicas ?? 1),
             ...(healthPath ? { health: { ...(body.health ?? {}), path: String(healthPath).trim() } } : body.health ? { health: body.health } : {}),
             ...(body.routePrefix ? { routePrefix: String(body.routePrefix) } : {}),
@@ -2214,9 +2254,20 @@ const server = Bun.serve({
             action: "runtime.service.apply",
             target: `runtime/${spec.name}`,
             ok: true,
-            detail: { by: caller, replicas: spec.replicas, routePrefix: view?.routePrefix, assignment: view?.assignment.byNode },
+            detail: { by: caller, replicas: spec.replicas, routePrefix: view?.routePrefix, assignment: view?.assignment.byNode, artifact: artifact?.key, state: state?.key },
           }).catch(() => {});
           return json({ ok: true, service: view, endpoint: `${gatewayScheme}://${reqHost}${view?.routePrefix ?? `/svc/${spec.name}`}` }, 201);
+        } catch (err) {
+          return json({ error: err instanceof Error ? err.message : String(err) }, 400);
+        }
+      }
+      const rtCheckpointMatch = url.pathname.match(/^\/api\/runtime\/services\/([^/]+)\/checkpoint$/);
+      if (rtCheckpointMatch && req.method === "POST") {
+        const name = decodeURIComponent(rtCheckpointMatch[1]!);
+        try {
+          const res = await replicaRuntime.checkpointNow(name);
+          await writeAudit({ action: "runtime.service.checkpoint", target: `runtime/${name}`, ok: true, detail: { by: caller, ...res } }).catch(() => {});
+          return json({ ok: true, ...res });
         } catch (err) {
           return json({ error: err instanceof Error ? err.message : String(err) }, 400);
         }

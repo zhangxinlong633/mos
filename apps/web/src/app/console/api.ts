@@ -335,6 +335,8 @@ export type RuntimeServiceView = {
     namespace: string;
     command?: string[];
     upstreams?: string[];
+    artifact?: { bucket?: string; key: string; sha256?: string };
+    state?: { bucket?: string; key: string; syncIntervalSec?: number };
     replicas: number;
     health?: { path?: string };
     routePrefix?: string;
@@ -355,6 +357,16 @@ export type RuntimeServiceView = {
   endpoints: PublishedEndpointView[];
   localView?: {
     replicas: RuntimeReplicaView[];
+    storage?: {
+      artifactDir?: string;
+      artifactSha256?: string;
+      artifactCached?: boolean;
+      stateDir?: string;
+      stateRestored?: boolean;
+      lastStateSyncAt?: string | null;
+      stateSyncCount?: number;
+      lastStateError?: string | null;
+    };
   } | null;
   stats: {
     requests: number;

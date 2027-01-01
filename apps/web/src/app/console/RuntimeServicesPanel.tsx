@@ -23,6 +23,8 @@ export function RuntimeServicesPanel({ showToast }: Props) {
   const [healthPath, setHealthPath] = useState("/health");
   const [routePrefix, setRoutePrefix] = useState("");
   const [stripPrefix, setStripPrefix] = useState(true);
+  const [artifactKey, setArtifactKey] = useState("");
+  const [stateKey, setStateKey] = useState("");
 
   const load = useCallback(async () => {
     try {
@@ -58,6 +60,8 @@ export function RuntimeServicesPanel({ showToast }: Props) {
         routePrefix: routePrefix.trim() || undefined,
         stripPrefix,
         publicApi: true,
+        ...(artifactKey.trim() ? { artifactKey: artifactKey.trim() } : {}),
+        ...(stateKey.trim() ? { stateKey: stateKey.trim() } : {}),
       };
       if (mode === "command") {
         payload.command = cmdText.trim().split(/\s+/).filter(Boolean);
@@ -71,6 +75,8 @@ export function RuntimeServicesPanel({ showToast }: Props) {
       });
       setName("");
       setRoutePrefix("");
+      setArtifactKey("");
+      setStateKey("");
       showToast("多副本常驻服务已托管启动", "ok");
       await load();
     } catch (e) {
@@ -107,6 +113,21 @@ export function RuntimeServicesPanel({ showToast }: Props) {
       await load();
     } catch (e) {
       showToast(e instanceof Error ? e.message : "滚动重启中止（已保留旧健康副本）", "bad");
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const handleCheckpoint = async (svcName: string) => {
+    setBusy(true);
+    try {
+      const res = await apiFetch<{ uploaded: boolean; bytes: number }>(`/api/runtime/services/${encodeURIComponent(svcName)}/checkpoint`, {
+        method: "POST",
+      });
+      showToast(res.uploaded ? `已快照回存 ${svcName} 状态至 S3DFS（${res.bytes} B）` : `${svcName} 状态无变更，已跳过冗余上传`, "ok");
+      await load();
+    } catch (e) {
+      showToast(e instanceof Error ? e.message : "状态快照失败", "bad");
     } finally {
       setBusy(false);
     }
@@ -173,6 +194,11 @@ export function RuntimeServicesPanel({ showToast }: Props) {
                       跨机分派：{Object.entries(s.assignment.byNode).map(([nid, c]) => `${nid}×${c}`).join(" · ")}
                     </div>
                   ) : null}
+                  {(s.spec.artifact?.key || s.spec.state?.key) ? (
+                    <div className="text-muted" style={{ fontSize: "0.68rem", marginTop: "0.2rem" }}>
+                      {s.spec.artifact?.key ? `📦 ${s.spec.artifact.key}` : ""}{s.spec.artifact?.key && s.spec.state?.key ? " · " : ""}{s.spec.state?.key ? `💾 ${s.spec.state.key}` : ""}
+                    </div>
+                  ) : null}
                 </td>
                 <td className="mono" style={{ fontSize: "0.76rem" }}>
                   <code>{origin}{s.routePrefix}</code>
@@ -190,6 +216,9 @@ export function RuntimeServicesPanel({ showToast }: Props) {
                     <button type="button" className="btn btn-sm" disabled={busy} onClick={() => void handleScale(s.spec.name, s.spec.replicas + 1)}>+1 副本</button>
                     <button type="button" className="btn btn-sm" disabled={busy || s.spec.replicas <= 1} onClick={() => void handleScale(s.spec.name, s.spec.replicas - 1)}>-1</button>
                     <button type="button" className="btn btn-sm btn-ghost" disabled={busy} onClick={() => void handleRollout(s.spec.name)}>♻ 滚动重启</button>
+                    {s.spec.state?.key ? (
+                      <button type="button" className="btn btn-sm btn-ghost" disabled={busy} onClick={() => void handleCheckpoint(s.spec.name)}>💾 回存状态</button>
+                    ) : null}
                     <button type="button" className="btn btn-sm btn-ghost" onClick={() => setInspectName(inspectName === s.spec.name ? null : s.spec.name)}>日志</button>
                     <button type="button" className="btn btn-sm btn-danger" disabled={busy} onClick={() => void handleDelete(s.spec.name)}>停用</button>
                   </div>
@@ -246,10 +275,22 @@ export function RuntimeServicesPanel({ showToast }: Props) {
           </label>
         </div>
         {mode === "command" ? (
-          <label className="field">
-            <span className="field-label">业务启动命令（支持 {"{HOST}"} {"{PORT}"} {"{SERVICE_NAME}"} {"{REPLICA_INDEX}"}）</span>
-            <input className="input mono" value={cmdText} onChange={(e) => setCmdText(e.target.value)} />
-          </label>
+          <>
+            <label className="field">
+              <span className="field-label">业务启动命令（支持 {"{HOST}"} {"{PORT}"} {"{ARTIFACT_DIR}"} {"{ARTIFACT_FILE}"} {"{STATE_DIR}"}）</span>
+              <input className="input mono" value={cmdText} onChange={(e) => setCmdText(e.target.value)} />
+            </label>
+            <div className="grid-2">
+              <label className="field">
+                <span className="field-label">S3DFS 程序包键（可选，如 apps/my-app.tar.gz）</span>
+                <input className="input mono" value={artifactKey} onChange={(e) => setArtifactKey(e.target.value)} placeholder="留空表示直接执行本机命令" />
+              </label>
+              <label className="field">
+                <span className="field-label">S3DFS 状态快照键（可选，如 state/my-app/data.tar.gz）</span>
+                <input className="input mono" value={stateKey} onChange={(e) => setStateKey(e.target.value)} placeholder="启动自动恢复、运行周期回存、停机落盘" />
+              </label>
+            </div>
+          </>
         ) : (
           <label className="field">
             <span className="field-label">外部上游地址列表（逗号或换行分隔，自动健康摘除与轮询切备）</span>
